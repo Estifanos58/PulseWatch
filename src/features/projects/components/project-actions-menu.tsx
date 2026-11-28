@@ -105,7 +105,7 @@ export function ProjectActionsBar({
             variant="ghost"
             size="sm"
             disabled={busy}
-            className="text-red-600 hover:text-red-700 hover:bg-red-500/10 dark:text-red-400"
+            className="text-rose-600 hover:text-rose-700 hover:bg-rose-500/10 dark:text-rose-400"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Delete</span>

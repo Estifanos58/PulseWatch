@@ -17,16 +17,18 @@ interface LocalTimestampProps {
  * Renders persisted UTC timestamps converted to the user's local timezone on the client
  * while exposing exact UTC in the title tooltip (MASTER_PLAN §10.3).
  */
+const emptySubscribe = () => () => {};
+
 export function LocalTimestamp({
   iso,
   mode = "relative",
   className,
 }: LocalTimestampProps) {
-  const [mounted, setMounted] = React.useState(false);
-
-  React.useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = React.useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
 
   if (!iso) {
     return <span className={className}>Never</span>;

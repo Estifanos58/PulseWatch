@@ -1,15 +1,15 @@
 import "server-only";
 import crypto from "crypto";
 import { performance } from "perf_hooks";
-import { MONITORING_DEFAULTS } from "@/lib/constants/monitoring";
+import { MONITORING_DEFAULTS, type MonitorStatus } from "@/lib/constants/monitoring";
 import { formatSafeDisplayTarget } from "@/lib/formatting";
 import { getAdminAlertEmail } from "@/server/env";
 import { createSupabaseServiceClient } from "@/server/db/supabase-server";
 import {
   executeMonitorCheck,
+  type CheckExecutionConfig,
   type CheckExecutionResult,
 } from "@/server/monitoring/check-executor";
-import { evaluateMonitorTransition } from "@/server/monitoring/state-machine";
 import { dispatchDueNotifications } from "@/server/notifications/dispatcher";
 import { logStructured, sanitizeErrorMessage } from "@/server/security/sanitize";
 import type { MonitorRecord } from "@/types/database";
@@ -20,21 +20,67 @@ export interface ScheduledRunSummary {
   skippedReason?: string;
   monitorsDue: number;
   monitorsProcessed: number;
+  monitorsSkippedLease: number;
   checksSucceeded: number;
   checksFailed: number;
   notificationsSent: number;
   durationMs: number;
 }
 
-interface DueMonitorWithProject extends MonitorRecord {
+export interface AtomicCheckRpcResponse {
+  applied: boolean;
+  reason?: string | null;
+  duplicate: boolean;
+  stale_out_of_order: boolean;
+  config_changed: boolean;
+  check_id?: string | null;
+  next_status?: MonitorStatus;
+  consecutive_failures?: number;
+  consecutive_successes?: number;
+  incident_action?: "none" | "open" | "resolve";
+  incident_id?: string | null;
+  outbox_id?: string | null;
+}
+
+export interface DueMonitorWithProject extends MonitorRecord {
   projects: { name: string; slug: string; archived_at: string | null } | null;
+}
+
+export interface SingleMonitorProcessResult {
+  check: CheckExecutionResult | null;
+  skippedDueToLease: boolean;
+  applied: boolean;
+  duplicate: boolean;
+  staleOutOfOrder: boolean;
+  configChanged: boolean;
+  incidentAction: "none" | "open" | "resolve";
+  nextStatus: MonitorStatus | null;
+}
+
+export interface MonitorExecutionPorts {
+  acquireMonitorLease: (
+    monitorId: string,
+    ownerRunId: string,
+    ttlSeconds: number
+  ) => Promise<boolean>;
+  releaseMonitorLease: (monitorId: string, ownerRunId: string) => Promise<void>;
+  executeCheck: (config: CheckExecutionConfig) => Promise<CheckExecutionResult>;
+  applyCheckAtomic: (params: {
+    monitorId: string;
+    runId: string;
+    scheduledFor: string;
+    check: CheckExecutionResult;
+    expectedConfigVersion: number;
+    fallbackAlertEmail: string | null;
+    outboxPayload: Record<string, unknown>;
+  }) => Promise<AtomicCheckRpcResponse>;
 }
 
 /**
  * Normalizes a scheduled timestamp to the nearest second boundary so duplicate
  * retries targeting the same check slot collide cleanly on `(monitor_id, scheduled_for)`.
  */
-function normalizeScheduledSlot(isoString: string): string {
+export function normalizeScheduledSlot(isoString: string): string {
   const ms = Date.parse(isoString);
   if (Number.isNaN(ms)) return new Date().toISOString();
   return new Date(Math.floor(ms / 1000) * 1000).toISOString();
@@ -48,6 +94,7 @@ async function runWithConcurrency<T>(
   limit: number,
   worker: (item: T) => Promise<void>
 ): Promise<void> {
+  if (items.length === 0) return;
   let index = 0;
   const workerCount = Math.min(Math.max(1, limit), items.length);
 
@@ -63,79 +110,130 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
+function createSupabaseMonitorPorts(): MonitorExecutionPorts {
+  const admin = createSupabaseServiceClient();
+
+  return {
+    async acquireMonitorLease(monitorId, ownerRunId, ttlSeconds) {
+      const { data, error } = await admin.rpc("acquire_monitor_check_lease", {
+        p_monitor_id: monitorId,
+        p_owner_run_id: ownerRunId,
+        p_ttl_seconds: ttlSeconds,
+      });
+      if (error) {
+        throw new Error(`Per-monitor lease acquisition failed: ${error.message}`);
+      }
+      return Boolean(data);
+    },
+
+    async releaseMonitorLease(monitorId, ownerRunId) {
+      const { error } = await admin.rpc("release_monitor_check_lease", {
+        p_monitor_id: monitorId,
+        p_owner_run_id: ownerRunId,
+      });
+      if (error) {
+        logStructured("warn", "monitor_lease_release_failed", {
+          monitorId,
+          ownerRunId,
+          error: error.message,
+        });
+      }
+    },
+
+    executeCheck: executeMonitorCheck,
+
+    async applyCheckAtomic(params) {
+      const { data, error } = await admin.rpc("apply_monitor_check_atomic", {
+        p_monitor_id: params.monitorId,
+        p_run_id: params.runId,
+        p_scheduled_for: params.scheduledFor,
+        p_started_at: params.check.startedAt,
+        p_completed_at: params.check.completedAt,
+        p_outcome: params.check.outcome,
+        p_http_status: params.check.httpStatus,
+        p_response_time_ms: params.check.responseTimeMs,
+        p_error_code: params.check.errorCode,
+        p_error_summary: params.check.errorSummary,
+        p_expected_config_version: params.expectedConfigVersion,
+        p_fallback_alert_email: params.fallbackAlertEmail ?? "",
+        p_outbox_payload: params.outboxPayload,
+      });
+      if (error) {
+        throw new Error(`Atomic transition RPC failed: ${error.message}`);
+      }
+      return (data ?? {
+        applied: false,
+        duplicate: false,
+        stale_out_of_order: false,
+        config_changed: false,
+      }) as AtomicCheckRpcResponse;
+    },
+  };
+}
+
 /**
- * Executes a single monitor check and persists the check + state transition +
- * incident + transactional notification outbox atomically via SQL RPC.
+ * Executes a single monitor check under a per-monitor database lease and
+ * persists the check + row-locked state transition + incident + transactional
+ * outbox atomically via `apply_monitor_check_atomic`.
+ *
+ * Exported with injectable ports so concurrency tests can exercise overlapping
+ * manual and scheduled checks, out-of-order completions, and config-version races.
  */
-async function processSingleMonitor(params: {
+export async function executeAndPersistMonitorCheck(params: {
   monitor: DueMonitorWithProject;
   runId: string;
   scheduledFor: string;
-  hasOpenIncident: boolean;
   fallbackAlertEmail: string | null;
-}): Promise<{
-  check: CheckExecutionResult;
-  duplicate: boolean;
-  incidentAction: "none" | "open" | "resolve";
-}> {
-  const admin = createSupabaseServiceClient();
+  ports?: MonitorExecutionPorts;
+}): Promise<SingleMonitorProcessResult> {
+  const ports = params.ports ?? createSupabaseMonitorPorts();
   const { monitor } = params;
 
-  const check = await executeMonitorCheck({
-    targetUrl: monitor.target_url,
-    httpMethod: monitor.http_method,
-    expectedStatusCodes: monitor.expected_status_codes,
-    expectedBodyText: monitor.expected_body_text,
-    timeoutMs: monitor.timeout_ms,
-    slowThresholdMs: monitor.slow_threshold_ms,
-  });
-
-  const transition = evaluateMonitorTransition(
-    {
-      currentStatus: monitor.current_status,
-      consecutiveFailures: monitor.consecutive_failures,
-      consecutiveSuccesses: monitor.consecutive_successes,
-      firstFailureAt: monitor.first_failure_at,
-      failureThreshold: monitor.failure_threshold,
-      recoveryThreshold: monitor.recovery_threshold,
-      hasOpenIncident: params.hasOpenIncident,
-    },
-    check.outcome,
-    check.completedAt
+  const leaseTtlSeconds = Math.max(
+    15,
+    Math.ceil(monitor.timeout_ms / 1000) + 15
   );
 
-  const nextCheckAt = new Date(
-    Date.parse(check.completedAt) + monitor.interval_seconds * 1000
-  ).toISOString();
+  const leaseAcquired = await ports.acquireMonitorLease(
+    monitor.id,
+    params.runId,
+    leaseTtlSeconds
+  );
 
-  const projectName = monitor.projects?.name ?? "Project";
-  const safeTargetLabel = formatSafeDisplayTarget(monitor.target_url);
+  if (!leaseAcquired) {
+    return {
+      check: null,
+      skippedDueToLease: true,
+      applied: false,
+      duplicate: false,
+      staleOutOfOrder: false,
+      configChanged: false,
+      incidentAction: "none",
+      nextStatus: null,
+    };
+  }
 
-  const { data: rpcResult, error: rpcError } = await admin.rpc(
-    "record_monitor_check_and_transition",
-    {
-      p_monitor_id: monitor.id,
-      p_run_id: params.runId,
-      p_scheduled_for: params.scheduledFor,
-      p_started_at: check.startedAt,
-      p_completed_at: check.completedAt,
-      p_outcome: check.outcome,
-      p_http_status: check.httpStatus,
-      p_response_time_ms: check.responseTimeMs,
-      p_error_code: check.errorCode,
-      p_error_summary: check.errorSummary,
-      p_next_status: transition.nextStatus,
-      p_consecutive_failures: transition.consecutiveFailures,
-      p_consecutive_successes: transition.consecutiveSuccesses,
-      p_first_failure_at: transition.firstFailureAt,
-      p_next_check_at: nextCheckAt,
-      p_incident_action: transition.incidentAction,
-      p_incident_started_at: transition.incidentStartedAt,
-      p_incident_reason_code: check.errorCode ?? "http_error",
-      p_incident_summary:
-        check.errorSummary ?? "Monitor failed consecutive availability checks",
-      p_fallback_alert_email: params.fallbackAlertEmail ?? "",
-      p_outbox_payload: {
+  try {
+    const check = await ports.executeCheck({
+      targetUrl: monitor.target_url,
+      httpMethod: monitor.http_method,
+      expectedStatusCodes: monitor.expected_status_codes,
+      expectedBodyText: monitor.expected_body_text,
+      timeoutMs: monitor.timeout_ms,
+      slowThresholdMs: monitor.slow_threshold_ms,
+    });
+
+    const projectName = monitor.projects?.name ?? "Project";
+    const safeTargetLabel = formatSafeDisplayTarget(monitor.target_url);
+
+    const rpcResult = await ports.applyCheckAtomic({
+      monitorId: monitor.id,
+      runId: params.runId,
+      scheduledFor: params.scheduledFor,
+      check,
+      expectedConfigVersion: monitor.config_version ?? 1,
+      fallbackAlertEmail: params.fallbackAlertEmail,
+      outboxPayload: {
         project_name: projectName,
         monitor_name: monitor.name,
         monitor_type: monitor.type,
@@ -143,23 +241,23 @@ async function processSingleMonitor(params: {
         reason_code: check.errorCode ?? "http_error",
         summary:
           check.errorSummary ?? "Monitor failed consecutive availability checks",
-        consecutive_failures: transition.consecutiveFailures,
         latest_response_time_ms: check.responseTimeMs,
-        current_status: transition.nextStatus,
       },
-    }
-  );
+    });
 
-  if (rpcError) {
-    throw new Error(`Persistence RPC failed: ${rpcError.message}`);
+    return {
+      check,
+      skippedDueToLease: false,
+      applied: Boolean(rpcResult.applied),
+      duplicate: Boolean(rpcResult.duplicate),
+      staleOutOfOrder: Boolean(rpcResult.stale_out_of_order),
+      configChanged: Boolean(rpcResult.config_changed),
+      incidentAction: rpcResult.incident_action ?? "none",
+      nextStatus: rpcResult.next_status ?? null,
+    };
+  } finally {
+    await ports.releaseMonitorLease(monitor.id, params.runId);
   }
-
-  const parsed = (rpcResult ?? {}) as { duplicate?: boolean };
-  return {
-    check,
-    duplicate: Boolean(parsed.duplicate),
-    incidentAction: transition.incidentAction,
-  };
 }
 
 /**
@@ -167,12 +265,13 @@ async function processSingleMonitor(params: {
  */
 export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary> {
   const admin = createSupabaseServiceClient();
+  const ports = createSupabaseMonitorPorts();
   const runId = crypto.randomUUID();
   const startMono = performance.now();
   const startedAtIso = new Date().toISOString();
   const fallbackAlertEmail = getAdminAlertEmail() ?? null;
 
-  // 1. Acquire database-backed execution lease
+  // 1. Acquire global scheduler execution lease
   const { data: leaseAcquired, error: leaseError } = await admin.rpc(
     "acquire_monitoring_lease",
     {
@@ -194,6 +293,7 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       skippedReason: "lease_acquisition_error",
       monitorsDue: 0,
       monitorsProcessed: 0,
+      monitorsSkippedLease: 0,
       checksSucceeded: 0,
       checksFailed: 0,
       notificationsSent: 0,
@@ -203,15 +303,23 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
 
   if (!leaseAcquired) {
     const durationMs = Math.round(performance.now() - startMono);
-    // Record skipped run for operational visibility
-    await admin.from("monitoring_runs").insert({
-      id: runId,
-      trigger_source: "cron",
-      started_at: startedAtIso,
-      finished_at: new Date().toISOString(),
-      status: "skipped",
-      error_summary: "Active monitoring lease held by another run",
-    });
+    const { error: skipInsertError } = await admin
+      .from("monitoring_runs")
+      .insert({
+        id: runId,
+        trigger_source: "cron",
+        started_at: startedAtIso,
+        finished_at: new Date().toISOString(),
+        status: "skipped",
+        error_summary: "Active monitoring lease held by another run",
+      });
+
+    if (skipInsertError) {
+      logStructured("warn", "monitoring_run_skip_record_failed", {
+        runId,
+        error: skipInsertError.message,
+      });
+    }
 
     return {
       runId,
@@ -219,6 +327,7 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       skippedReason: "lease_held",
       monitorsDue: 0,
       monitorsProcessed: 0,
+      monitorsSkippedLease: 0,
       checksSucceeded: 0,
       checksFailed: 0,
       notificationsSent: 0,
@@ -228,6 +337,7 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
 
   let monitorsDue = 0;
   let monitorsProcessed = 0;
+  let monitorsSkippedLease = 0;
   let checksSucceeded = 0;
   let checksFailed = 0;
   let notificationsSent = 0;
@@ -237,12 +347,16 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
 
   try {
     // 2. Insert monitoring_runs record
-    await admin.from("monitoring_runs").insert({
+    const { error: runInsertError } = await admin.from("monitoring_runs").insert({
       id: runId,
       trigger_source: "cron",
       started_at: startedAtIso,
       status: "running",
     });
+
+    if (runInsertError) {
+      throw new Error(`Failed to record monitoring run start: ${runInsertError.message}`);
+    }
 
     // 3. Select due active monitors belonging to non-archived projects
     const nowIso = new Date().toISOString();
@@ -262,23 +376,8 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
     const dueMonitors = (rawMonitors ?? []) as unknown as DueMonitorWithProject[];
     monitorsDue = dueMonitors.length;
 
-    // 4. Preload open incidents for the batch
-    const monitorIds = dueMonitors.map((m) => m.id);
-    const openIncidentMonitorIds = new Set<string>();
-
-    if (monitorIds.length > 0) {
-      const { data: openIncidents } = await admin
-        .from("incidents")
-        .select("monitor_id")
-        .eq("state", "open")
-        .in("monitor_id", monitorIds);
-
-      for (const row of openIncidents ?? []) {
-        openIncidentMonitorIds.add(row.monitor_id);
-      }
-    }
-
-    // 5. Process due monitors with controlled concurrency and explicit execution budget
+    // 4. Process due monitors with controlled concurrency, per-monitor leases,
+    //    and explicit execution budget
     await runWithConcurrency(
       dueMonitors,
       MONITORING_DEFAULTS.CONCURRENCY_LIMIT,
@@ -289,18 +388,28 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
         }
 
         try {
-          const result = await processSingleMonitor({
+          const result = await executeAndPersistMonitorCheck({
             monitor,
             runId,
             scheduledFor: normalizeScheduledSlot(monitor.next_check_at),
-            hasOpenIncident: openIncidentMonitorIds.has(monitor.id),
             fallbackAlertEmail,
+            ports,
           });
+
+          if (result.skippedDueToLease) {
+            monitorsSkippedLease += 1;
+            logStructured("info", "monitor_skipped_active_lease", {
+              runId,
+              monitorId: monitor.id,
+            });
+            return;
+          }
 
           monitorsProcessed += 1;
           if (
-            result.check.outcome === "success" ||
-            result.check.outcome === "slow"
+            result.check &&
+            (result.check.outcome === "success" ||
+              result.check.outcome === "slow")
           ) {
             checksSucceeded += 1;
           } else {
@@ -318,7 +427,7 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       }
     );
 
-    // 6. Dispatch pending/retryable email notifications (never fails the monitoring run)
+    // 5. Dispatch pending/retryable email notifications (never fails the monitoring run)
     try {
       const dispatchResult = await dispatchDueNotifications({ runId });
       notificationsSent = dispatchResult.sent;
@@ -342,7 +451,7 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
         ? "Execution budget reached; remaining monitors will run on next cycle"
         : null);
 
-    await admin
+    const { error: runUpdateError } = await admin
       .from("monitoring_runs")
       .update({
         finished_at: new Date().toISOString(),
@@ -355,12 +464,20 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       })
       .eq("id", runId);
 
+    if (runUpdateError) {
+      logStructured("error", "monitoring_run_finish_update_failed", {
+        runId,
+        error: runUpdateError.message,
+      });
+    }
+
     const durationMs = Math.round(performance.now() - startMono);
     logStructured("info", "monitor_run_finished", {
       runId,
       status: finalStatus,
       monitorsDue,
       monitorsProcessed,
+      monitorsSkippedLease,
       checksSucceeded,
       checksFailed,
       notificationsSent,
@@ -372,6 +489,7 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       status: finalStatus,
       monitorsDue,
       monitorsProcessed,
+      monitorsSkippedLease,
       checksSucceeded,
       checksFailed,
       notificationsSent,
@@ -379,7 +497,7 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
     };
   } catch (err) {
     const safeErr = sanitizeErrorMessage(err);
-    await admin
+    const { error: failUpdateError } = await admin
       .from("monitoring_runs")
       .update({
         finished_at: new Date().toISOString(),
@@ -392,6 +510,13 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       })
       .eq("id", runId);
 
+    if (failUpdateError) {
+      logStructured("error", "monitoring_run_fail_update_failed", {
+        runId,
+        error: failUpdateError.message,
+      });
+    }
+
     logStructured("error", "monitor_run_failed", { runId, error: safeErr });
 
     return {
@@ -399,29 +524,38 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       status: "failed",
       monitorsDue,
       monitorsProcessed,
+      monitorsSkippedLease,
       checksSucceeded,
       checksFailed,
       notificationsSent,
       durationMs: Math.round(performance.now() - startMono),
     };
   } finally {
-    // 7. Always release the database lease
-    await admin.rpc("release_monitoring_lease", {
+    // 6. Always release the global scheduler lease
+    const { error: releaseError } = await admin.rpc("release_monitoring_lease", {
       p_lock_key: MONITORING_DEFAULTS.LEASE_LOCK_KEY,
       p_owner_run_id: runId,
     });
+    if (releaseError) {
+      logStructured("warn", "global_lease_release_failed", {
+        runId,
+        error: releaseError.message,
+      });
+    }
   }
 }
 
 /**
  * Executes a single authenticated manual check using the exact same validation,
- * SSRF-safe executor, state machine, and atomic persistence pipeline.
+ * SSRF-safe executor, per-monitor lease protection, and row-locked atomic
+ * persistence pipeline as scheduled checks.
  */
 export async function runManualMonitorCheck(monitorId: string): Promise<{
   check: CheckExecutionResult;
   incidentAction: "none" | "open" | "resolve";
 }> {
   const admin = createSupabaseServiceClient();
+  const ports = createSupabaseMonitorPorts();
   const fallbackAlertEmail = getAdminAlertEmail() ?? null;
 
   const { data: rawMonitor, error } = await admin
@@ -452,7 +586,7 @@ export async function runManualMonitorCheck(monitorId: string): Promise<{
   const runId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
-  await admin.from("monitoring_runs").insert({
+  const { error: insertRunError } = await admin.from("monitoring_runs").insert({
     id: runId,
     trigger_source: "manual",
     started_at: nowIso,
@@ -460,28 +594,39 @@ export async function runManualMonitorCheck(monitorId: string): Promise<{
     monitors_due: 1,
   });
 
-  const { data: openIncidents } = await admin
-    .from("incidents")
-    .select("id")
-    .eq("monitor_id", monitor.id)
-    .eq("state", "open")
-    .limit(1);
-
-  const hasOpenIncident = (openIncidents?.length ?? 0) > 0;
+  if (insertRunError) {
+    throw new Error(`Failed to record manual run: ${insertRunError.message}`);
+  }
 
   try {
-    const result = await processSingleMonitor({
+    const result = await executeAndPersistMonitorCheck({
       monitor,
       runId,
       scheduledFor: nowIso,
-      hasOpenIncident,
       fallbackAlertEmail,
+      ports,
     });
+
+    if (result.skippedDueToLease || !result.check) {
+      await admin
+        .from("monitoring_runs")
+        .update({
+          finished_at: new Date().toISOString(),
+          status: "skipped",
+          monitors_processed: 0,
+          error_summary: "A check is already in progress for this monitor",
+        })
+        .eq("id", runId);
+
+      throw new Error(
+        "A check is already in progress for this monitor. Please wait a few seconds and try again."
+      );
+    }
 
     const isSuccess =
       result.check.outcome === "success" || result.check.outcome === "slow";
 
-    await admin
+    const { error: finishError } = await admin
       .from("monitoring_runs")
       .update({
         finished_at: new Date().toISOString(),
@@ -492,8 +637,22 @@ export async function runManualMonitorCheck(monitorId: string): Promise<{
       })
       .eq("id", runId);
 
+    if (finishError) {
+      logStructured("warn", "manual_run_finish_update_failed", {
+        runId,
+        error: finishError.message,
+      });
+    }
+
     if (result.incidentAction !== "none") {
-      await dispatchDueNotifications({ runId });
+      try {
+        await dispatchDueNotifications({ runId });
+      } catch (dispatchErr) {
+        logStructured("error", "manual_outbox_dispatch_error", {
+          runId,
+          error: sanitizeErrorMessage(dispatchErr),
+        });
+      }
     }
 
     return {
@@ -501,7 +660,7 @@ export async function runManualMonitorCheck(monitorId: string): Promise<{
       incidentAction: result.incidentAction,
     };
   } catch (err) {
-    await admin
+    const { error: failError } = await admin
       .from("monitoring_runs")
       .update({
         finished_at: new Date().toISOString(),
@@ -509,6 +668,13 @@ export async function runManualMonitorCheck(monitorId: string): Promise<{
         error_summary: sanitizeErrorMessage(err),
       })
       .eq("id", runId);
+
+    if (failError) {
+      logStructured("warn", "manual_run_fail_update_failed", {
+        runId,
+        error: failError.message,
+      });
+    }
     throw err;
   }
 }

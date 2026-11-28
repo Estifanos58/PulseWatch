@@ -26,7 +26,7 @@ export async function createSupabaseUserServerClient(): Promise<SupabaseClient> 
             cookieStore.set(name, value, options);
           }
         } catch {
-          // Server Components cannot mutate cookies during render; middleware refreshes sessions.
+          // Server Components cannot mutate cookies during render; proxy refreshes sessions.
         }
       },
     },
@@ -34,13 +34,14 @@ export async function createSupabaseUserServerClient(): Promise<SupabaseClient> 
 }
 
 /**
- * Creates a server-only service-role Supabase client for trusted background
+ * Creates a server-only privileged Supabase client using SUPABASE_SECRET_KEY
+ * (or temporary SUPABASE_SERVICE_ROLE_KEY fallback) for trusted background
  * monitoring, atomic SQL RPC transitions, outbox delivery, and public API reads.
  * NEVER import or call from client components.
  */
 export function createSupabaseServiceClient(): SupabaseClient {
-  const { url, serviceRoleKey } = requireServiceSupabaseEnv();
-  return createClient(url, serviceRoleKey, {
+  const { url, secretKey } = requireServiceSupabaseEnv();
+  return createClient(url, secretKey, {
     auth: {
       autoRefreshToken: false,
       persistSession: false,

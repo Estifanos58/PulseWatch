@@ -31,7 +31,7 @@ const STATUS_STYLES: Record<
     icon: AlertTriangle,
   },
   down: {
-    text: "text-red-600 dark:text-red-400",
+    text: "text-rose-600 dark:text-rose-400",
     icon: XCircle,
   },
   unknown: {
@@ -41,7 +41,7 @@ const STATUS_STYLES: Record<
 };
 
 /**
- * Accessible status indicator that ALWAYS pairs color with an icon and explicit text label.
+ * Accessible status indicator that ALWAYS pairs semantic color with an icon and explicit text label.
  */
 export function StatusIndicator({
   status,

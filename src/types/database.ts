@@ -45,6 +45,7 @@ export interface MonitorRecord {
   last_succeeded_at: string | null;
   last_response_time_ms: number | null;
   last_http_status: number | null;
+  config_version: number;
   next_check_at: string;
   created_at: string;
   updated_at: string;

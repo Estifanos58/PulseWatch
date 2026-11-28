@@ -91,8 +91,8 @@ export function MonitorFormDialog({
     Record<string, string[]>
   >({});
 
-  React.useEffect(() => {
-    if (open) {
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
       setName(monitor?.name ?? "");
       setType(monitor?.type ?? "frontend");
       setTargetUrl(monitor?.target_url ?? "");
@@ -127,7 +127,8 @@ export function MonitorFormDialog({
       setErrorMessage(null);
       setFieldErrors({});
     }
-  }, [open, monitor]);
+    setOpen(nextOpen);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -185,7 +186,7 @@ export function MonitorFormDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="max-w-xl">
         <DialogHeader>
@@ -202,7 +203,7 @@ export function MonitorFormDialog({
           {errorMessage ? (
             <div
               role="alert"
-              className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+              className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-400"
             >
               {errorMessage}
             </div>
@@ -219,7 +220,7 @@ export function MonitorFormDialog({
                 required
               />
               {fieldErrors.name?.[0] ? (
-                <p className="text-xs text-red-500">{fieldErrors.name[0]}</p>
+                <p className="text-xs text-rose-500">{fieldErrors.name[0]}</p>
               ) : null}
             </div>
 
@@ -258,7 +259,7 @@ export function MonitorFormDialog({
               embedded credentials are blocked.
             </p>
             {fieldErrors.target_url?.[0] ? (
-              <p className="text-xs text-red-500">
+              <p className="text-xs text-rose-500">
                 {fieldErrors.target_url[0]}
               </p>
             ) : null}
@@ -293,7 +294,7 @@ export function MonitorFormDialog({
                 className="font-mono text-xs"
               />
               {fieldErrors.expected_status_codes?.[0] ? (
-                <p className="text-xs text-red-500">
+                <p className="text-xs text-rose-500">
                   {fieldErrors.expected_status_codes[0]}
                 </p>
               ) : null}
@@ -313,7 +314,7 @@ export function MonitorFormDialog({
               disabled={httpMethod === "HEAD"}
             />
             {fieldErrors.expected_body_text?.[0] ? (
-              <p className="text-xs text-red-500">
+              <p className="text-xs text-rose-500">
                 {fieldErrors.expected_body_text[0]}
               </p>
             ) : null}
@@ -364,7 +365,7 @@ export function MonitorFormDialog({
                 className="font-mono text-xs tabular-nums"
               />
               {fieldErrors.slow_threshold_ms?.[0] ? (
-                <p className="text-xs text-red-500">
+                <p className="text-xs text-rose-500">
                   {fieldErrors.slow_threshold_ms[0]}
                 </p>
               ) : null}
@@ -404,7 +405,7 @@ export function MonitorFormDialog({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
+            <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-3.5 py-2.5">
               <div className="pr-2">
                 <Label htmlFor="monitor-active" className="text-xs font-medium">
                   Active Monitoring
@@ -420,7 +421,7 @@ export function MonitorFormDialog({
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
+            <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-3.5 py-2.5">
               <div className="pr-2">
                 <Label htmlFor="monitor-public" className="text-xs font-medium">
                   Publish Component

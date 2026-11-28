@@ -12,6 +12,8 @@ import type {
   ProjectRecord,
 } from "@/types/database";
 
+export type DataCompleteness = "complete" | "partial" | "insufficient";
+
 export interface EffectiveMonitorView extends MonitorRecord {
   effective_status: MonitorStatus;
   is_stale: boolean;
@@ -41,6 +43,8 @@ export interface WindowMetrics {
   window: AnalyticsWindowKey;
   availabilityPercent: number | null;
   coveragePercent: number | null;
+  dataCompleteness: DataCompleteness;
+  isTrustworthy: boolean;
   totalChecks: number;
   successfulChecks: number;
   slowChecks: number;
@@ -65,6 +69,7 @@ export interface DashboardSummary {
   lastSuccessfulRun: MonitoringRunRecord | null;
   pendingNotificationCount: number;
   failedNotificationCount: number;
+  stuckNotificationCount: number;
   generatedAt: string;
 }
 
@@ -73,7 +78,10 @@ export interface PublicComponentStatus {
   type: MonitorType;
   status: MonitorStatus;
   uptime24hPercent: number | null;
+  coverage24hPercent: number | null;
   uptime30dPercent: number | null;
+  coverage30dPercent: number | null;
+  dataCompleteness: DataCompleteness;
   averageLatencyMs: number | null;
   lastCheckedAt: string | null;
 }
@@ -83,7 +91,10 @@ export interface PublicProjectStatus {
   name: string;
   status: MonitorStatus;
   uptime24hPercent: number | null;
+  coverage24hPercent: number | null;
   uptime30dPercent: number | null;
+  coverage30dPercent: number | null;
+  dataCompleteness: DataCompleteness;
   averageLatencyMs: number | null;
   components: PublicComponentStatus[];
 }
@@ -101,6 +112,45 @@ export interface MonitorDetailView {
   metricsByWindow: Record<AnalyticsWindowKey, WindowMetrics>;
   recentChecks: MonitorCheckRecord[];
   incidents: IncidentWithContext[];
+}
+
+export interface OperationalHealthSummary {
+  service: "pulsewatch";
+  status: "healthy" | "degraded" | "unconfigured";
+  timestamp: string;
+  configuration: {
+    dashboardConfigured: boolean;
+    productionReady: boolean;
+    schedulerSecretConfigured: boolean;
+    schedulingEnabled: boolean;
+    emailProviderConfigured: boolean;
+    appBaseUrlConfigured: boolean;
+    supabaseKeySource: "SUPABASE_SECRET_KEY" | "SUPABASE_SERVICE_ROLE_KEY" | "none";
+    missingCoreVars: string[];
+    missingProductionVars: string[];
+  };
+  database: {
+    status: "connected" | "error" | "unconfigured";
+    latencyMs: number | null;
+    error: string | null;
+  };
+  scheduler: {
+    status: "healthy" | "stale" | "failing" | "never_run" | "disabled" | "unconfigured";
+    lastRunAt: string | null;
+    lastRunStatus: string | null;
+    lastCompletedRunAt: string | null;
+    lastSuccessfulRunAt: string | null;
+    minutesSinceLastSuccess: number | null;
+  };
+  notifications: {
+    emailProviderConfigured: boolean;
+    pendingCount: number;
+    failedCount: number;
+    stuckSendingCount: number;
+    lastFailedAt: string | null;
+    lastVerifiedTestEmailAt: string | null;
+    lastVerifiedTestEmailStatus: string | null;
+  };
 }
 
 export interface ActionResult<T = void> {

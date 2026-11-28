@@ -1,26 +1,22 @@
 import { NextResponse } from "next/server";
-import { getEnvReadiness } from "@/server/env";
+import { getOperationalHealthSummary } from "@/server/health/status";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+/**
+ * Operational health summary endpoint distinguishing environment configuration
+ * from live database connectivity, actual scheduler run history, and
+ * notification outbox delivery failures.
+ */
 export async function GET() {
-  const readiness = getEnvReadiness();
-  return NextResponse.json(
-    {
-      service: "pulsewatch",
-      timestamp: new Date().toISOString(),
-      configured: {
-        dashboard: readiness.isReadyForDashboard,
-        scheduler: readiness.isReadyForCron,
-        email: readiness.isReadyForEmail,
-      },
+  const summary = await getOperationalHealthSummary();
+  const httpStatus = summary.status === "healthy" ? 200 : 503;
+
+  return NextResponse.json(summary, {
+    status: httpStatus,
+    headers: {
+      "Cache-Control": "no-store",
     },
-    {
-      status: 200,
-      headers: {
-        "Cache-Control": "no-store",
-      },
-    }
-  );
+  });
 }

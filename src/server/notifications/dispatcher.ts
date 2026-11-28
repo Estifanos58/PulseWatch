@@ -21,9 +21,42 @@ export interface DispatchSummary {
   sent: number;
   requeued: number;
   permanentlyFailed: number;
+  updateErrors: number;
 }
 
 export type EmailSenderFn = (req: EmailSendRequest) => Promise<EmailSendResult>;
+
+export interface OutboxStoragePort {
+  claimDue: (
+    limit: number
+  ) => Promise<{ data: NotificationOutboxRecord[] | null; error: { message: string } | null }>;
+  updateItem: (
+    id: string,
+    patch: Record<string, unknown>
+  ) => Promise<{ error: { message: string } | null }>;
+}
+
+function createSupabaseOutboxPort(): OutboxStoragePort {
+  const admin = createSupabaseServiceClient();
+  return {
+    async claimDue(limit) {
+      const { data, error } = await admin.rpc("claim_due_notifications", {
+        p_limit: limit,
+      });
+      return {
+        data: (data as NotificationOutboxRecord[] | null) ?? null,
+        error,
+      };
+    },
+    async updateItem(id, patch) {
+      const { error } = await admin
+        .from("notification_outbox")
+        .update(patch)
+        .eq("id", id);
+      return { error };
+    },
+  };
+}
 
 function buildEmailFromOutboxItem(
   item: NotificationOutboxRecord,
@@ -68,31 +101,33 @@ function buildEmailFromOutboxItem(
 /**
  * Claims due outbox records atomically using `claim_due_notifications` RPC
  * (`FOR UPDATE SKIP LOCKED`), delivers via Resend with idempotency keys,
- * and applies exponential retry backoff on transient errors.
+ * inspects every database `.update()` error, and applies exponential retry
+ * backoff on transient errors.
  *
- * Delivery failures NEVER roll back incidents or interrupt monitoring.
+ * Delivery or outbox persistence failures NEVER roll back incidents or
+ * interrupt monitoring.
  */
 export async function dispatchDueNotifications(options?: {
   limit?: number;
   sender?: EmailSenderFn;
   runId?: string;
+  storage?: OutboxStoragePort;
+  appBaseUrl?: string;
 }): Promise<DispatchSummary> {
-  const admin = createSupabaseServiceClient();
+  const storage = options?.storage ?? createSupabaseOutboxPort();
   const sender = options?.sender ?? sendEmailViaResend;
   const limit = options?.limit ?? MONITORING_DEFAULTS.OUTBOX_BATCH_LIMIT;
-  const appBaseUrl = getAppBaseUrl();
+  const appBaseUrl = options?.appBaseUrl ?? getAppBaseUrl();
 
   const summary: DispatchSummary = {
     claimed: 0,
     sent: 0,
     requeued: 0,
     permanentlyFailed: 0,
+    updateErrors: 0,
   };
 
-  const { data: claimedRows, error: claimError } = await admin.rpc(
-    "claim_due_notifications",
-    { p_limit: limit }
-  );
+  const { data: claimedRows, error: claimError } = await storage.claimDue(limit);
 
   if (claimError) {
     logStructured("error", "outbox_claim_failed", {
@@ -102,7 +137,7 @@ export async function dispatchDueNotifications(options?: {
     return summary;
   }
 
-  const items = (claimedRows ?? []) as NotificationOutboxRecord[];
+  const items = claimedRows ?? [];
   summary.claimed = items.length;
 
   for (const item of items) {
@@ -117,16 +152,25 @@ export async function dispatchDueNotifications(options?: {
       });
 
       if (sendResult.ok) {
-        await admin
-          .from("notification_outbox")
-          .update({
-            delivery_status: "sent",
-            sent_at: new Date().toISOString(),
-            provider_message_id: sendResult.messageId,
-            last_error: null,
-          })
-          .eq("id", item.id);
-        summary.sent += 1;
+        const { error: updateError } = await storage.updateItem(item.id, {
+          delivery_status: "sent",
+          sent_at: new Date().toISOString(),
+          provider_message_id: sendResult.messageId,
+          last_error: null,
+        });
+
+        if (updateError) {
+          summary.updateErrors += 1;
+          logStructured("error", "outbox_mark_sent_failed", {
+            runId: options?.runId,
+            outboxId: item.id,
+            incidentId: item.incident_id,
+            providerMessageId: sendResult.messageId,
+            error: updateError.message,
+          });
+        } else {
+          summary.sent += 1;
+        }
       } else {
         const shouldRetry =
           sendResult.retryable &&
@@ -136,24 +180,38 @@ export async function dispatchDueNotifications(options?: {
           const nextAttempt = new Date(
             Date.now() + computeRetryBackoffMs(item.attempt_count)
           ).toISOString();
-          await admin
-            .from("notification_outbox")
-            .update({
-              delivery_status: "pending",
-              next_attempt_at: nextAttempt,
-              last_error: sanitizeErrorMessage(sendResult.error),
-            })
-            .eq("id", item.id);
-          summary.requeued += 1;
+          const { error: updateError } = await storage.updateItem(item.id, {
+            delivery_status: "pending",
+            next_attempt_at: nextAttempt,
+            last_error: sanitizeErrorMessage(sendResult.error),
+          });
+          if (updateError) {
+            summary.updateErrors += 1;
+            logStructured("error", "outbox_requeue_update_failed", {
+              runId: options?.runId,
+              outboxId: item.id,
+              incidentId: item.incident_id,
+              error: updateError.message,
+            });
+          } else {
+            summary.requeued += 1;
+          }
         } else {
-          await admin
-            .from("notification_outbox")
-            .update({
-              delivery_status: "failed",
-              last_error: sanitizeErrorMessage(sendResult.error),
-            })
-            .eq("id", item.id);
-          summary.permanentlyFailed += 1;
+          const { error: updateError } = await storage.updateItem(item.id, {
+            delivery_status: "failed",
+            last_error: sanitizeErrorMessage(sendResult.error),
+          });
+          if (updateError) {
+            summary.updateErrors += 1;
+            logStructured("error", "outbox_mark_failed_update_failed", {
+              runId: options?.runId,
+              outboxId: item.id,
+              incidentId: item.incident_id,
+              error: updateError.message,
+            });
+          } else {
+            summary.permanentlyFailed += 1;
+          }
         }
       }
     } catch (err) {
@@ -163,16 +221,21 @@ export async function dispatchDueNotifications(options?: {
         Date.now() + computeRetryBackoffMs(item.attempt_count)
       ).toISOString();
 
-      await admin
-        .from("notification_outbox")
-        .update({
-          delivery_status: shouldRetry ? "pending" : "failed",
-          next_attempt_at: nextAttempt,
-          last_error: sanitizeErrorMessage(err),
-        })
-        .eq("id", item.id);
+      const { error: updateError } = await storage.updateItem(item.id, {
+        delivery_status: shouldRetry ? "pending" : "failed",
+        next_attempt_at: nextAttempt,
+        last_error: sanitizeErrorMessage(err),
+      });
 
-      if (shouldRetry) {
+      if (updateError) {
+        summary.updateErrors += 1;
+        logStructured("error", "outbox_exception_recovery_update_failed", {
+          runId: options?.runId,
+          outboxId: item.id,
+          incidentId: item.incident_id,
+          error: updateError.message,
+        });
+      } else if (shouldRetry) {
         summary.requeued += 1;
       } else {
         summary.permanentlyFailed += 1;

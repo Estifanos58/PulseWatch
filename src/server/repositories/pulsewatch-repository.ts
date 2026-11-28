@@ -1,5 +1,5 @@
 import "server-only";
-import { ANALYTICS_WINDOWS, type AnalyticsWindowKey } from "@/lib/constants/monitoring";
+import type { AnalyticsWindowKey } from "@/lib/constants/monitoring";
 import { formatSafeDisplayTarget } from "@/lib/formatting";
 import { getAdminAlertEmail } from "@/server/env";
 import { createSupabaseServiceClient } from "@/server/db/supabase-server";
@@ -7,8 +7,15 @@ import {
   aggregateOverallStatus,
   aggregateProjectStatus,
 } from "@/server/monitoring/aggregation";
-import { calculateWindowMetrics } from "@/server/monitoring/analytics";
+import {
+  buildEmptyWindowMetrics,
+  calculateWindowMetrics,
+  mapAnalyticsRpcRowToWindowMetrics,
+  worstDataCompleteness,
+  type AnalyticsRpcRow,
+} from "@/server/monitoring/analytics";
 import { getEffectiveMonitorStatus } from "@/server/monitoring/state-machine";
+import { sanitizeErrorMessage } from "@/server/security/sanitize";
 import type {
   IncidentRecord,
   MonitorCheckRecord,
@@ -30,6 +37,42 @@ import type {
   WindowMetrics,
 } from "@/types/domain";
 
+const STUCK_SENDING_THRESHOLD_MS = 2 * 60 * 1000;
+
+export class DatabaseOperationError extends Error {
+  readonly operation: string;
+  readonly code?: string;
+
+  constructor(operation: string, message: string, code?: string) {
+    super(`Database operation failed (${operation}): ${sanitizeErrorMessage(message)}`);
+    this.name = "DatabaseOperationError";
+    this.operation = operation;
+    this.code = code;
+  }
+}
+
+interface SupabaseErrorLike {
+  message: string;
+  code?: string;
+}
+
+/**
+ * Throws a `DatabaseOperationError` whenever a Supabase read or RPC fails,
+ * preventing database outages from silently degrading into empty dashboard data.
+ */
+export function assertQueryOk(
+  error: SupabaseErrorLike | null | undefined,
+  operation: string
+): void {
+  if (error) {
+    throw new DatabaseOperationError(operation, error.message, error.code);
+  }
+}
+
+function isNotFoundSingleError(error: SupabaseErrorLike | null | undefined): boolean {
+  return Boolean(error && error.code === "PGRST116");
+}
+
 export function toEffectiveMonitorView(
   monitor: MonitorRecord,
   nowMs: number = Date.now()
@@ -45,11 +88,43 @@ export function toEffectiveMonitorView(
   };
 }
 
+/**
+ * Queries complete PostgreSQL-side aggregated metrics for 24h, 7d, and 30d
+ * windows via `get_monitor_window_analytics` — eliminating row truncation caps.
+ */
+async function fetchMonitorWindowMetricsMap(
+  monitorIds: string[],
+  nowIso: string
+): Promise<Map<string, Record<AnalyticsWindowKey, WindowMetrics>>> {
+  const map = new Map<string, Record<AnalyticsWindowKey, WindowMetrics>>();
+  if (monitorIds.length === 0) return map;
+
+  const admin = createSupabaseServiceClient();
+  const { data, error } = await admin.rpc("get_monitor_window_analytics", {
+    p_monitor_ids: monitorIds,
+    p_now: nowIso,
+  });
+
+  assertQueryOk(error, "get_monitor_window_analytics");
+
+  for (const row of (data ?? []) as AnalyticsRpcRow[]) {
+    const metrics = mapAnalyticsRpcRowToWindowMetrics(row);
+    const existing =
+      map.get(row.monitor_id) ??
+      ({} as Record<AnalyticsWindowKey, WindowMetrics>);
+    existing[row.window_key] = metrics;
+    map.set(row.monitor_id, existing);
+  }
+
+  return map;
+}
+
 export async function getDashboardSummary(options?: {
   includeArchived?: boolean;
 }): Promise<DashboardSummary> {
   const admin = createSupabaseServiceClient();
   const nowMs = Date.now();
+  const stuckBeforeIso = new Date(nowMs - STUCK_SENDING_THRESHOLD_MS).toISOString();
 
   let projectQuery = admin
     .from("projects")
@@ -66,7 +141,10 @@ export async function getDashboardSummary(options?: {
     monitorsRes,
     openIncidentsRes,
     runsRes,
-    outboxCountsRes,
+    outboxRes,
+    pendingCountRes,
+    failedCountRes,
+    stuckCountRes,
   ] = await Promise.all([
     projectQuery,
     admin
@@ -83,19 +161,43 @@ export async function getDashboardSummary(options?: {
       .select("*")
       .eq("trigger_source", "cron")
       .order("started_at", { ascending: false })
-      .limit(10),
+      .limit(20),
     admin
       .from("notification_outbox")
-      .select("id, incident_id, delivery_status, event_type, channel, recipient, idempotency_key, attempt_count, next_attempt_at, sent_at, provider_message_id, last_error, payload, created_at, updated_at")
+      .select(
+        "id, incident_id, delivery_status, event_type, channel, recipient, idempotency_key, attempt_count, next_attempt_at, sent_at, provider_message_id, last_error, payload, created_at, updated_at"
+      )
       .order("created_at", { ascending: false })
       .limit(100),
+    admin
+      .from("notification_outbox")
+      .select("*", { count: "exact", head: true })
+      .eq("delivery_status", "pending"),
+    admin
+      .from("notification_outbox")
+      .select("*", { count: "exact", head: true })
+      .eq("delivery_status", "failed"),
+    admin
+      .from("notification_outbox")
+      .select("*", { count: "exact", head: true })
+      .eq("delivery_status", "sending")
+      .lt("updated_at", stuckBeforeIso),
   ]);
+
+  assertQueryOk(projectsRes.error, "dashboard:projects");
+  assertQueryOk(monitorsRes.error, "dashboard:monitors");
+  assertQueryOk(openIncidentsRes.error, "dashboard:open_incidents");
+  assertQueryOk(runsRes.error, "dashboard:monitoring_runs");
+  assertQueryOk(outboxRes.error, "dashboard:notification_outbox");
+  assertQueryOk(pendingCountRes.error, "dashboard:outbox_pending_count");
+  assertQueryOk(failedCountRes.error, "dashboard:outbox_failed_count");
+  assertQueryOk(stuckCountRes.error, "dashboard:outbox_stuck_count");
 
   const projects = (projectsRes.data ?? []) as ProjectRecord[];
   const allMonitors = (monitorsRes.data ?? []) as MonitorRecord[];
   const openIncidentsRaw = (openIncidentsRes.data ?? []) as IncidentRecord[];
   const recentRuns = (runsRes.data ?? []) as MonitoringRunRecord[];
-  const recentOutbox = (outboxCountsRes.data ?? []) as NotificationOutboxRecord[];
+  const recentOutbox = (outboxRes.data ?? []) as NotificationOutboxRecord[];
 
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   const monitorMap = new Map(allMonitors.map((m) => [m.id, m]));
@@ -109,19 +211,15 @@ export async function getDashboardSummary(options?: {
   }
 
   const outboxByIncident = new Map<string, NotificationOutboxRecord[]>();
-  let pendingNotificationCount = 0;
-  let failedNotificationCount = 0;
-
   for (const item of recentOutbox) {
-    if (item.delivery_status === "pending" || item.delivery_status === "sending") {
-      pendingNotificationCount += 1;
-    } else if (item.delivery_status === "failed") {
-      failedNotificationCount += 1;
-    }
     const list = outboxByIncident.get(item.incident_id) ?? [];
     list.push(item);
     outboxByIncident.set(item.incident_id, list);
   }
+
+  const pendingNotificationCount = pendingCountRes.count ?? 0;
+  const failedNotificationCount = failedCountRes.count ?? 0;
+  const stuckNotificationCount = stuckCountRes.count ?? 0;
 
   const monitorsByProject = new Map<string, EffectiveMonitorView[]>();
   const statusCounts = {
@@ -229,6 +327,7 @@ export async function getDashboardSummary(options?: {
     lastSuccessfulRun,
     pendingNotificationCount,
     failedNotificationCount,
+    stuckNotificationCount,
     generatedAt: new Date(nowMs).toISOString(),
   };
 }
@@ -241,6 +340,7 @@ export async function getProjectDetailById(projectId: string): Promise<{
 } | null> {
   const admin = createSupabaseServiceClient();
   const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   const { data: projectRaw, error } = await admin
     .from("projects")
@@ -248,14 +348,19 @@ export async function getProjectDetailById(projectId: string): Promise<{
     .eq("id", projectId)
     .single();
 
-  if (error || !projectRaw) return null;
+  if (isNotFoundSingleError(error)) return null;
+  assertQueryOk(error, "project_detail:project");
+  if (!projectRaw) return null;
+
   const project = projectRaw as ProjectRecord;
 
-  const { data: monitorsRaw } = await admin
+  const { data: monitorsRaw, error: monitorsError } = await admin
     .from("monitors")
     .select("*")
     .eq("project_id", project.id)
     .order("created_at", { ascending: true });
+
+  assertQueryOk(monitorsError, "project_detail:monitors");
 
   const monitors = ((monitorsRaw ?? []) as MonitorRecord[]).map((m) =>
     toEffectiveMonitorView(m, nowMs)
@@ -266,27 +371,34 @@ export async function getProjectDetailById(projectId: string): Promise<{
   let checks: MonitorCheckRecord[] = [];
   let incidentsRaw: IncidentRecord[] = [];
   let outboxRaw: NotificationOutboxRecord[] = [];
+  let aggregatedMetricsMap = new Map<
+    string,
+    Record<AnalyticsWindowKey, WindowMetrics>
+  >();
 
   if (monitorIds.length > 0) {
-    const since24h = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
-    const [checksRes, incRes] = await Promise.all([
+    const [checksRes, incRes, metricsMap] = await Promise.all([
       admin
         .from("monitor_checks")
         .select("*")
         .in("monitor_id", monitorIds)
-        .gte("completed_at", since24h)
         .order("completed_at", { ascending: false })
-        .limit(500),
+        .limit(60),
       admin
         .from("incidents")
         .select("*")
         .in("monitor_id", monitorIds)
         .order("detected_at", { ascending: false })
         .limit(50),
+      fetchMonitorWindowMetricsMap(monitorIds, nowIso),
     ]);
+
+    assertQueryOk(checksRes.error, "project_detail:recent_checks");
+    assertQueryOk(incRes.error, "project_detail:incidents");
 
     checks = (checksRes.data ?? []) as MonitorCheckRecord[];
     incidentsRaw = (incRes.data ?? []) as IncidentRecord[];
+    aggregatedMetricsMap = metricsMap;
 
     const incidentIds = incidentsRaw.map((i) => i.id);
     if (incidentIds.length > 0) {
@@ -295,6 +407,7 @@ export async function getProjectDetailById(projectId: string): Promise<{
         .select("*")
         .in("incident_id", incidentIds)
         .order("created_at", { ascending: false });
+      assertQueryOk(outboxRes.error, "project_detail:outbox");
       outboxRaw = (outboxRes.data ?? []) as NotificationOutboxRecord[];
     }
   }
@@ -308,14 +421,14 @@ export async function getProjectDetailById(projectId: string): Promise<{
 
   const metrics24hByMonitor: Record<string, WindowMetrics> = {};
   for (const m of monitors) {
-    const mChecks = checks.filter((c) => c.monitor_id === m.id);
-    metrics24hByMonitor[m.id] = calculateWindowMetrics({
-      window: "24h",
-      checks: mChecks,
-      intervalSeconds: m.interval_seconds,
-      monitorCreatedAt: m.created_at,
-      nowMs,
-    });
+    metrics24hByMonitor[m.id] =
+      aggregatedMetricsMap.get(m.id)?.["24h"] ??
+      buildEmptyWindowMetrics({
+        window: "24h",
+        intervalSeconds: m.interval_seconds,
+        monitorCreatedAt: m.created_at,
+        nowMs,
+      });
   }
 
   const openIncidentCount = incidentsRaw.filter((i) => i.state === "open").length;
@@ -343,7 +456,7 @@ export async function getProjectDetailById(projectId: string): Promise<{
     last_succeeded_at: lastSucceeded,
   };
 
-  const recentChecks = checks.slice(0, 60).map((c) => ({
+  const recentChecks = checks.map((c) => ({
     ...c,
     monitor_name: monitorMap.get(c.monitor_id)?.name ?? "Monitor",
   }));
@@ -374,6 +487,7 @@ export async function getMonitorDetailById(
 ): Promise<MonitorDetailView | null> {
   const admin = createSupabaseServiceClient();
   const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   const { data: monitorRaw, error } = await admin
     .from("monitors")
@@ -381,29 +495,33 @@ export async function getMonitorDetailById(
     .eq("id", monitorId)
     .single();
 
-  if (error || !monitorRaw) return null;
+  if (isNotFoundSingleError(error)) return null;
+  assertQueryOk(error, "monitor_detail:monitor");
+  if (!monitorRaw) return null;
+
   const monitor = toEffectiveMonitorView(monitorRaw as MonitorRecord, nowMs);
 
-  const since30d = new Date(
-    nowMs - ANALYTICS_WINDOWS["30d"].hours * 60 * 60 * 1000
-  ).toISOString();
-
-  const [projectRes, checksRes, incidentsRes] = await Promise.all([
+  const [projectRes, checksRes, incidentsRes, metricsMap] = await Promise.all([
     admin.from("projects").select("*").eq("id", monitor.project_id).single(),
     admin
       .from("monitor_checks")
       .select("*")
       .eq("monitor_id", monitor.id)
-      .gte("completed_at", since30d)
       .order("completed_at", { ascending: false })
-      .limit(5000),
+      .limit(150),
     admin
       .from("incidents")
       .select("*")
       .eq("monitor_id", monitor.id)
       .order("detected_at", { ascending: false })
       .limit(50),
+    fetchMonitorWindowMetricsMap([monitor.id], nowIso),
   ]);
+
+  if (isNotFoundSingleError(projectRes.error)) return null;
+  assertQueryOk(projectRes.error, "monitor_detail:project");
+  assertQueryOk(checksRes.error, "monitor_detail:recent_checks");
+  assertQueryOk(incidentsRes.error, "monitor_detail:incidents");
 
   if (!projectRes.data) return null;
   const project = projectRes.data as ProjectRecord;
@@ -420,6 +538,7 @@ export async function getMonitorDetailById(
         incidentsRaw.map((i) => i.id)
       )
       .order("created_at", { ascending: false });
+    assertQueryOk(outboxRes.error, "monitor_detail:outbox");
     outboxRaw = (outboxRes.data ?? []) as NotificationOutboxRecord[];
   }
 
@@ -430,16 +549,18 @@ export async function getMonitorDetailById(
     outboxByIncident.set(row.incident_id, list);
   }
 
+  const monitorAgg = metricsMap.get(monitor.id);
   const windows: AnalyticsWindowKey[] = ["24h", "7d", "30d"];
   const metricsByWindow = {} as Record<AnalyticsWindowKey, WindowMetrics>;
   for (const w of windows) {
-    metricsByWindow[w] = calculateWindowMetrics({
-      window: w,
-      checks,
-      intervalSeconds: monitor.interval_seconds,
-      monitorCreatedAt: monitor.created_at,
-      nowMs,
-    });
+    metricsByWindow[w] =
+      monitorAgg?.[w] ??
+      buildEmptyWindowMetrics({
+        window: w,
+        intervalSeconds: monitor.interval_seconds,
+        monitorCreatedAt: monitor.created_at,
+        nowMs,
+      });
   }
 
   const incidents: IncidentWithContext[] = incidentsRaw.map((inc) => ({
@@ -456,7 +577,7 @@ export async function getMonitorDetailById(
     project,
     monitor,
     metricsByWindow,
-    recentChecks: checks.slice(0, 150),
+    recentChecks: checks,
     incidents,
   };
 }
@@ -466,11 +587,13 @@ export async function listIncidentsWithContext(
 ): Promise<IncidentWithContext[]> {
   const admin = createSupabaseServiceClient();
 
-  const { data: incidentsRaw } = await admin
+  const { data: incidentsRaw, error: incError } = await admin
     .from("incidents")
     .select("*")
     .order("detected_at", { ascending: false })
     .limit(limit);
+
+  assertQueryOk(incError, "incidents:list");
 
   const incidents = (incidentsRaw ?? []) as IncidentRecord[];
   if (incidents.length === 0) return [];
@@ -487,12 +610,17 @@ export async function listIncidentsWithContext(
       .order("created_at", { ascending: false }),
   ]);
 
+  assertQueryOk(monitorsRes.error, "incidents:monitors");
+  assertQueryOk(outboxRes.error, "incidents:outbox");
+
   const monitors = (monitorsRes.data ?? []) as MonitorRecord[];
   const projectIds = Array.from(new Set(monitors.map((m) => m.project_id)));
   const projectsRes =
     projectIds.length > 0
       ? await admin.from("projects").select("*").in("id", projectIds)
-      : { data: [] };
+      : { data: [], error: null };
+
+  assertQueryOk(projectsRes.error, "incidents:projects");
 
   const projects = (projectsRes.data ?? []) as ProjectRecord[];
   const monitorMap = new Map(monitors.map((m) => [m.id, m]));
@@ -533,7 +661,10 @@ export async function getIncidentDetailById(
     .eq("id", incidentId)
     .single();
 
-  if (error || !incRaw) return null;
+  if (isNotFoundSingleError(error)) return null;
+  assertQueryOk(error, "incident_detail:incident");
+  if (!incRaw) return null;
+
   const inc = incRaw as IncidentRecord;
 
   const [monitorRes, outboxRes] = await Promise.all([
@@ -545,14 +676,20 @@ export async function getIncidentDetailById(
       .order("created_at", { ascending: false }),
   ]);
 
+  if (isNotFoundSingleError(monitorRes.error)) return null;
+  assertQueryOk(monitorRes.error, "incident_detail:monitor");
+  assertQueryOk(outboxRes.error, "incident_detail:outbox");
+
   if (!monitorRes.data) return null;
   const monitor = monitorRes.data as MonitorRecord;
-  const { data: projectRaw } = await admin
+  const { data: projectRaw, error: projectError } = await admin
     .from("projects")
     .select("*")
     .eq("id", monitor.project_id)
     .single();
 
+  if (isNotFoundSingleError(projectError)) return null;
+  assertQueryOk(projectError, "incident_detail:project");
   if (!projectRaw) return null;
   const project = projectRaw as ProjectRecord;
 
@@ -569,11 +706,13 @@ export async function getIncidentDetailById(
 
 export async function getNotificationSettings(): Promise<NotificationSettingsRecord> {
   const admin = createSupabaseServiceClient();
-  const { data } = await admin
+  const { data, error } = await admin
     .from("notification_settings")
     .select("*")
     .eq("id", "owner")
     .maybeSingle();
+
+  assertQueryOk(error, "notification_settings:get");
 
   if (data) {
     return data as NotificationSettingsRecord;
@@ -595,26 +734,38 @@ export async function getRecentMonitoringRuns(
   limit: number = 15
 ): Promise<MonitoringRunRecord[]> {
   const admin = createSupabaseServiceClient();
-  const { data } = await admin
+  const { data, error } = await admin
     .from("monitoring_runs")
     .select("*")
     .order("started_at", { ascending: false })
     .limit(limit);
+
+  assertQueryOk(error, "monitoring_runs:recent");
   return (data ?? []) as MonitoringRunRecord[];
+}
+
+function averageNullable(values: Array<number | null>, decimals: number): number | null {
+  const valid = values.filter((v): v is number => v !== null);
+  if (valid.length === 0) return null;
+  const avg = valid.reduce((sum, v) => sum + v, 0) / valid.length;
+  return decimals === 0 ? Math.round(avg) : Number(avg.toFixed(decimals));
 }
 
 /**
  * Pure builder for the sanitized Public Status API (v1) payload.
- * Exported separately so unit & contract tests can verify strict field filtering
- * and data minimization without requiring a live network connection.
+ * Accepts either PostgreSQL pre-aggregated `metricsByMonitor` OR raw `checks30d`
+ * (for deterministic unit/contract tests). Always includes monitoring coverage
+ * and `dataCompleteness` so incomplete windows are never misrepresented as
+ * trustworthy 100% uptime.
  */
 export function buildSanitizedPublicStatusPayload(params: {
   projects: ProjectRecord[];
   monitors: MonitorRecord[];
-  checks30d: Pick<
+  checks30d?: Pick<
     MonitorCheckRecord,
     "monitor_id" | "outcome" | "response_time_ms" | "completed_at"
   >[];
+  metricsByMonitor?: Map<string, Record<AnalyticsWindowKey, WindowMetrics>>;
   nowMs?: number;
 }): PublicStatusResponse {
   const nowMs = params.nowMs ?? Date.now();
@@ -623,10 +774,12 @@ export function buildSanitizedPublicStatusPayload(params: {
     Pick<MonitorCheckRecord, "outcome" | "response_time_ms" | "completed_at">[]
   >();
 
-  for (const check of params.checks30d) {
-    const list = checksByMonitor.get(check.monitor_id) ?? [];
-    list.push(check);
-    checksByMonitor.set(check.monitor_id, list);
+  if (params.checks30d) {
+    for (const check of params.checks30d) {
+      const list = checksByMonitor.get(check.monitor_id) ?? [];
+      list.push(check);
+      checksByMonitor.set(check.monitor_id, list);
+    }
   }
 
   // Strictly filter to explicitly published, non-archived projects
@@ -642,30 +795,43 @@ export function buildSanitizedPublicStatusPayload(params: {
 
     const components: PublicComponentStatus[] = projectMonitors.map((m) => {
       const { effectiveStatus } = getEffectiveMonitorStatus(m, nowMs);
+      const precomputed = params.metricsByMonitor?.get(m.id);
       const monitorChecks = checksByMonitor.get(m.id) ?? [];
 
-      const m24h = calculateWindowMetrics({
-        window: "24h",
-        checks: monitorChecks,
-        intervalSeconds: m.interval_seconds,
-        monitorCreatedAt: m.created_at,
-        nowMs,
-      });
+      const m24h =
+        precomputed?.["24h"] ??
+        calculateWindowMetrics({
+          window: "24h",
+          checks: monitorChecks,
+          intervalSeconds: m.interval_seconds,
+          monitorCreatedAt: m.created_at,
+          nowMs,
+        });
 
-      const m30d = calculateWindowMetrics({
-        window: "30d",
-        checks: monitorChecks,
-        intervalSeconds: m.interval_seconds,
-        monitorCreatedAt: m.created_at,
-        nowMs,
-      });
+      const m30d =
+        precomputed?.["30d"] ??
+        calculateWindowMetrics({
+          window: "30d",
+          checks: monitorChecks,
+          intervalSeconds: m.interval_seconds,
+          monitorCreatedAt: m.created_at,
+          nowMs,
+        });
+
+      const componentCompleteness = worstDataCompleteness([
+        m24h.dataCompleteness,
+        m30d.dataCompleteness,
+      ]);
 
       return {
         name: m.name,
         type: m.type,
         status: effectiveStatus,
         uptime24hPercent: m24h.availabilityPercent,
+        coverage24hPercent: m24h.coveragePercent,
         uptime30dPercent: m30d.availabilityPercent,
+        coverage30dPercent: m30d.coveragePercent,
+        dataCompleteness: componentCompleteness,
         averageLatencyMs: m24h.averageResponseTimeMs,
         lastCheckedAt: m.last_checked_at,
       };
@@ -675,40 +841,35 @@ export function buildSanitizedPublicStatusPayload(params: {
       components.map((c) => ({ is_active: true, effective_status: c.status }))
     );
 
-    const valid24h = components
-      .map((c) => c.uptime24hPercent)
-      .filter((v): v is number => v !== null);
-    const valid30d = components
-      .map((c) => c.uptime30dPercent)
-      .filter((v): v is number => v !== null);
-    const validLat = components
-      .map((c) => c.averageLatencyMs)
-      .filter((v): v is number => v !== null);
+    const projectCompleteness = worstDataCompleteness(
+      components.map((c) => c.dataCompleteness)
+    );
 
     return {
       slug: project.slug,
       name: project.name,
       status: projectStatus,
-      uptime24hPercent:
-        valid24h.length > 0
-          ? Number(
-              (
-                valid24h.reduce((s, v) => s + v, 0) / valid24h.length
-              ).toFixed(2)
-            )
-          : null,
-      uptime30dPercent:
-        valid30d.length > 0
-          ? Number(
-              (
-                valid30d.reduce((s, v) => s + v, 0) / valid30d.length
-              ).toFixed(2)
-            )
-          : null,
-      averageLatencyMs:
-        validLat.length > 0
-          ? Math.round(validLat.reduce((s, v) => s + v, 0) / validLat.length)
-          : null,
+      uptime24hPercent: averageNullable(
+        components.map((c) => c.uptime24hPercent),
+        2
+      ),
+      coverage24hPercent: averageNullable(
+        components.map((c) => c.coverage24hPercent),
+        2
+      ),
+      uptime30dPercent: averageNullable(
+        components.map((c) => c.uptime30dPercent),
+        2
+      ),
+      coverage30dPercent: averageNullable(
+        components.map((c) => c.coverage30dPercent),
+        2
+      ),
+      dataCompleteness: projectCompleteness,
+      averageLatencyMs: averageNullable(
+        components.map((c) => c.averageLatencyMs),
+        0
+      ),
       components,
     };
   });
@@ -724,14 +885,16 @@ export function buildSanitizedPublicStatusPayload(params: {
 export async function getPublicStatusPayload(): Promise<PublicStatusResponse> {
   const admin = createSupabaseServiceClient();
   const nowMs = Date.now();
-  const since30d = new Date(nowMs - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const nowIso = new Date(nowMs).toISOString();
 
-  const { data: projectsRaw } = await admin
+  const { data: projectsRaw, error: projectsError } = await admin
     .from("projects")
     .select("*")
     .eq("is_public", true)
     .is("archived_at", null)
     .order("sort_order", { ascending: true });
+
+  assertQueryOk(projectsError, "public_status:projects");
 
   const projects = (projectsRaw ?? []) as ProjectRecord[];
   const projectIds = projects.map((p) => p.id);
@@ -740,42 +903,29 @@ export async function getPublicStatusPayload(): Promise<PublicStatusResponse> {
     return buildSanitizedPublicStatusPayload({
       projects: [],
       monitors: [],
-      checks30d: [],
       nowMs,
     });
   }
 
-  const { data: monitorsRaw } = await admin
+  const { data: monitorsRaw, error: monitorsError } = await admin
     .from("monitors")
     .select("*")
     .in("project_id", projectIds)
     .eq("is_active", true)
     .eq("is_public", true);
 
+  assertQueryOk(monitorsError, "public_status:monitors");
+
   const monitors = (monitorsRaw ?? []) as MonitorRecord[];
   const monitorIds = monitors.map((m) => m.id);
 
-  let checks30d: Pick<
-    MonitorCheckRecord,
-    "monitor_id" | "outcome" | "response_time_ms" | "completed_at"
-  >[] = [];
-
-  if (monitorIds.length > 0) {
-    const { data: checksRaw } = await admin
-      .from("monitor_checks")
-      .select("monitor_id, outcome, response_time_ms, completed_at")
-      .in("monitor_id", monitorIds)
-      .gte("completed_at", since30d)
-      .order("completed_at", { ascending: false })
-      .limit(10000);
-
-    checks30d = (checksRaw ?? []) as typeof checks30d;
-  }
+  // Aggregate complete 24h & 30d windows directly in PostgreSQL (no 10,000-row cap)
+  const metricsByMonitor = await fetchMonitorWindowMetricsMap(monitorIds, nowIso);
 
   return buildSanitizedPublicStatusPayload({
     projects,
     monitors,
-    checks30d,
+    metricsByMonitor,
     nowMs,
   });
 }

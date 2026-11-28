@@ -12,16 +12,18 @@ export const dynamic = "force-dynamic";
 export default async function ProjectsPage() {
   const summary = await getDashboardSummary({ includeArchived: true });
   const activeProjects = summary.projects.filter((p) => !p.archived_at);
-  const archivedProjects = summary.projects.filter((p) => Boolean(p.archived_at));
+  const archivedProjects = summary.projects.filter((p) =>
+    Boolean(p.archived_at)
+  );
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-border pb-5">
+      <section className="console-panel rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground text-balance">
             Projects
           </h1>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="mt-1.5 text-xs text-muted-foreground font-mono tabular-nums">
             {activeProjects.length} active · {archivedProjects.length} archived
           </p>
         </div>
@@ -35,19 +37,19 @@ export default async function ProjectsPage() {
             </Button>
           }
         />
-      </div>
+      </section>
 
       {activeProjects.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border bg-card p-10 text-center">
-          <h2 className="font-display text-base font-semibold text-foreground">
+        <div className="console-panel rounded-xl border-dashed p-12 text-center">
+          <h2 className="font-display text-lg font-semibold text-foreground">
             No active projects
           </h2>
-          <p className="mt-1.5 text-sm text-muted-foreground max-w-md mx-auto">
+          <p className="mt-2 text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">
             Create a project for each deployed web application and attach
             independent monitors for its frontend, backend API, and health
             endpoints.
           </p>
-          <div className="mt-5">
+          <div className="mt-6">
             <ProjectFormDialog
               mode="create"
               trigger={
@@ -60,11 +62,11 @@ export default async function ProjectsPage() {
           </div>
         </div>
       ) : (
-        <div className="rounded-lg border border-border bg-card overflow-hidden">
+        <div className="console-panel rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-border text-muted-foreground">
+                <tr className="border-b border-border bg-card-elevated/40 text-muted-foreground">
                   <th className="px-5 py-3 font-medium">Project</th>
                   <th className="px-4 py-3 font-medium">Aggregated Status</th>
                   <th className="px-4 py-3 font-medium text-right">Monitors</th>
@@ -79,9 +81,9 @@ export default async function ProjectsPage() {
                 {activeProjects.map((project) => (
                   <tr
                     key={project.id}
-                    className="hover:bg-muted/40 transition-colors"
+                    className="hover:bg-primary/[0.04] transition-colors"
                   >
-                    <td className="px-5 py-3.5">
+                    <td className="px-5 py-4">
                       <Link
                         href={`/projects/${project.id}`}
                         className="font-display text-sm font-semibold text-foreground hover:text-primary transition-colors"
@@ -100,19 +102,19 @@ export default async function ProjectsPage() {
                         ) : null}
                       </div>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className="px-4 py-4">
                       <StatusIndicator status={project.aggregated_status} />
                     </td>
-                    <td className="px-4 py-3.5 font-mono tabular-nums text-right text-foreground">
+                    <td className="px-4 py-4 font-mono tabular-nums text-right text-foreground">
                       {project.active_monitor_count}/{project.monitors.length}
                     </td>
-                    <td className="px-4 py-3.5 text-muted-foreground">
+                    <td className="px-4 py-4 text-muted-foreground">
                       {project.is_public ? "Published" : "Private"}
                     </td>
-                    <td className="px-4 py-3.5 font-mono tabular-nums text-right text-muted-foreground whitespace-nowrap">
+                    <td className="px-4 py-4 font-mono tabular-nums text-right text-muted-foreground whitespace-nowrap">
                       <LocalTimestamp iso={project.last_checked_at} />
                     </td>
-                    <td className="px-5 py-3.5 text-right">
+                    <td className="px-5 py-4 text-right">
                       <div className="inline-flex items-center gap-3 justify-end">
                         <ProjectActionsBar project={project} />
                         <Link
@@ -137,16 +139,16 @@ export default async function ProjectsPage() {
           <h2 className="font-display text-sm font-semibold text-muted-foreground">
             Archived Projects ({archivedProjects.length})
           </h2>
-          <div className="rounded-lg border border-border bg-card divide-y divide-border">
+          <div className="console-panel rounded-xl overflow-hidden divide-y divide-border">
             {archivedProjects.map((project) => (
               <div
                 key={project.id}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-5 py-3.5"
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-5 py-4 hover:bg-muted/30 transition-colors"
               >
                 <div>
                   <Link
                     href={`/projects/${project.id}`}
-                    className="text-sm font-medium text-muted-foreground hover:text-foreground"
+                    className="text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
                   >
                     {project.name}
                   </Link>

@@ -29,19 +29,21 @@ export default function RootLayout({
           href="https://fonts.gstatic.com"
           crossOrigin="anonymous"
         />
+        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
         <link
-          href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Public+Sans:wght@400;500;600&display=swap"
+          href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-screen bg-background text-foreground antialiased">
+      <body className="min-h-screen console-canvas text-foreground antialiased selection:bg-primary/25 selection:text-foreground">
         <ThemeProvider>
           {children}
           <Toaster
             position="bottom-right"
             richColors
             toastOptions={{
-              className: "font-sans text-sm",
+              className:
+                "font-sans text-sm border border-border bg-card text-foreground shadow-xl",
             }}
           />
         </ThemeProvider>

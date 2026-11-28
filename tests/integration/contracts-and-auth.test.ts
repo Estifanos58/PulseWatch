@@ -6,16 +6,100 @@ import {
   monitorInputSchema,
   projectInputSchema,
 } from "@/lib/validation/schemas";
-import { isAuthorizedOwnerEmail } from "@/server/auth/owner";
+import {
+  isAuthorizedOwnerEmail,
+  isVerifiedOwnerUser,
+  requireOwnerAction,
+} from "@/server/auth/owner";
+import { getAppBaseUrl, getEnvReadiness } from "@/server/env";
 import { buildSanitizedPublicStatusPayload } from "@/server/repositories/pulsewatch-repository";
 import type { MonitorRecord, ProjectRecord } from "@/types/database";
 
-describe("Integration Contracts: Auth, Validation, Public API, Scheduler Security", () => {
-  it("enforces strict single-owner email authorization", () => {
+describe("Integration Contracts: Auth, Validation, Env, Public API, Scheduler Security", () => {
+  it("allows direct workspace access without sign-in when database config is present", async () => {
+    const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const prevKey = process.env.SUPABASE_SECRET_KEY;
+    try {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+      process.env.SUPABASE_SECRET_KEY = "sb_secret_test_key_value";
+
+      const operator = await requireOwnerAction();
+      expect(operator.userId).toBe("workspace-operator");
+    } finally {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+      process.env.SUPABASE_SECRET_KEY = prevKey;
+    }
+
     expect(isAuthorizedOwnerEmail("Owner@Example.com", "owner@example.com")).toBe(true);
     expect(isAuthorizedOwnerEmail("intruder@example.com", "owner@example.com")).toBe(false);
     expect(isAuthorizedOwnerEmail(null, "owner@example.com")).toBe(false);
     expect(isAuthorizedOwnerEmail("owner@example.com", undefined)).toBe(false);
+
+    // Verified owner helper still checks confirmed email timestamp
+    expect(
+      isVerifiedOwnerUser(
+        { email: "owner@example.com", email_confirmed_at: "2026-11-01T00:00:00.000Z" },
+        "owner@example.com"
+      )
+    ).toBe(true);
+    expect(
+      isVerifiedOwnerUser(
+        { email: "owner@example.com", email_confirmed_at: null, confirmed_at: null },
+        "owner@example.com"
+      )
+    ).toBe(false);
+    expect(
+      isVerifiedOwnerUser(
+        { email: "other@example.com", email_confirmed_at: "2026-11-01T00:00:00.000Z" },
+        "owner@example.com"
+      )
+    ).toBe(false);
+  });
+
+  it("supports SUPABASE_SECRET_KEY canonically with SUPABASE_SERVICE_ROLE_KEY fallback and enforces production env requirements", () => {
+    const saved = { ...process.env };
+    try {
+      delete process.env.SUPABASE_SECRET_KEY;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      delete process.env.MONITOR_CRON_SECRET;
+      delete process.env.APP_BASE_URL;
+      delete process.env.ENABLE_SCHEDULED_MONITORING;
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test_12345";
+      process.env.OWNER_EMAIL = "owner@example.com";
+      (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+
+      // Legacy fallback still works when canonical key is absent
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "legacy_service_role_key_value";
+      const legacyReadiness = getEnvReadiness();
+      expect(legacyReadiness.supabaseServiceConfigured).toBe(true);
+      expect(legacyReadiness.supabaseKeySource).toBe("SUPABASE_SERVICE_ROLE_KEY");
+      expect(legacyReadiness.missingProductionVars).toContain("APP_BASE_URL");
+      expect(legacyReadiness.missingProductionVars).toContain("MONITOR_CRON_SECRET");
+      expect(legacyReadiness.isReadyForProduction).toBe(false);
+      expect(() => getAppBaseUrl()).toThrow(/APP_BASE_URL/);
+
+      // Canonical SUPABASE_SECRET_KEY takes precedence and satisfies production readiness with HTTPS APP_BASE_URL + cron secret
+      process.env.SUPABASE_SECRET_KEY = "sb_secret_canonical_key_value";
+      process.env.APP_BASE_URL = "https://pulsewatch.example.com/";
+      process.env.MONITOR_CRON_SECRET = "0123456789abcdef0123456789abcdef";
+
+      const prodReadiness = getEnvReadiness();
+      expect(prodReadiness.supabaseKeySource).toBe("SUPABASE_SECRET_KEY");
+      expect(prodReadiness.isReadyForProduction).toBe(true);
+      expect(prodReadiness.missingProductionVars).toHaveLength(0);
+      expect(getAppBaseUrl()).toBe("https://pulsewatch.example.com");
+
+      // Localhost APP_BASE_URL is rejected in production
+      process.env.APP_BASE_URL = "http://localhost:3000";
+      expect(getEnvReadiness().appBaseUrlValidForEnv).toBe(false);
+      expect(getEnvReadiness().isReadyForProduction).toBe(false);
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in saved)) delete process.env[key];
+      }
+      Object.assign(process.env, saved);
+    }
   });
 
   it("validates project and monitor CRUD payloads strictly", () => {
@@ -59,7 +143,7 @@ describe("Integration Contracts: Auth, Validation, Public API, Scheduler Securit
     expect(expectedStatusCodesSchema.parse("")).toBeNull();
   });
 
-  it("enforces Public Status API v1 visibility and strict data minimization", () => {
+  it("enforces Public Status API v1 visibility, coverage, completeness, and strict data minimization", () => {
     const nowMs = Date.parse("2026-11-28T12:00:00.000Z");
 
     const projects: ProjectRecord[] = [
@@ -115,6 +199,7 @@ describe("Integration Contracts: Auth, Validation, Public API, Scheduler Securit
         recovery_threshold: 2,
         is_active: true,
         is_public: true,
+        config_version: 1,
         current_status: "operational",
         consecutive_failures: 0,
         consecutive_successes: 5,
@@ -143,6 +228,7 @@ describe("Integration Contracts: Auth, Validation, Public API, Scheduler Securit
         recovery_threshold: 2,
         is_active: true,
         is_public: false, // NOT published
+        config_version: 1,
         current_status: "down",
         consecutive_failures: 5,
         consecutive_successes: 0,
@@ -178,6 +264,11 @@ describe("Integration Contracts: Auth, Validation, Public API, Scheduler Securit
     expect(payload.projects[0].components[0].name).toBe("Frontend");
     expect(payload.projects[0].components[0].uptime24hPercent).toBe(100);
     expect(payload.projects[0].components[0].uptime30dPercent).toBe(100);
+    // Low coverage MUST be surfaced explicitly so 1 check is never presented as complete 100% uptime
+    expect(payload.projects[0].components[0].coverage24hPercent).toBeLessThan(1);
+    expect(payload.projects[0].components[0].coverage30dPercent).toBeLessThan(1);
+    expect(payload.projects[0].components[0].dataCompleteness).toBe("insufficient");
+    expect(payload.projects[0].dataCompleteness).toBe("insufficient");
     expect(payload.projects[0].components[0].averageLatencyMs).toBe(145);
 
     const serialized = JSON.stringify(payload);
@@ -189,15 +280,17 @@ describe("Integration Contracts: Auth, Validation, Public API, Scheduler Securit
     expect(serialized).not.toContain("target_url");
   });
 
-  it("rejects unauthorized calls to POST /api/internal/monitor/run", async () => {
+  it("rejects unauthorized calls and respects ENABLE_SCHEDULED_MONITORING on POST /api/internal/monitor/run", async () => {
     const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const prevService = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    const prevSecret = process.env.MONITOR_CRON_SECRET;
+    const prevSecretKey = process.env.SUPABASE_SECRET_KEY;
+    const prevCronSecret = process.env.MONITOR_CRON_SECRET;
+    const prevEnabled = process.env.ENABLE_SCHEDULED_MONITORING;
 
     try {
       process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
-      process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key-value";
+      process.env.SUPABASE_SECRET_KEY = "sb_secret_test_key_value";
       process.env.MONITOR_CRON_SECRET = "super-high-entropy-secret-123456";
+      delete process.env.ENABLE_SCHEDULED_MONITORING;
 
       // Missing Authorization header -> 401
       const reqNoAuth = new NextRequest("http://localhost:3000/api/internal/monitor/run", {
@@ -213,10 +306,20 @@ describe("Integration Contracts: Auth, Validation, Public API, Scheduler Securit
       });
       const resWrong = await runSchedulerRoute(reqWrong);
       expect(resWrong.status).toBe(401);
+
+      // Disabled via ENABLE_SCHEDULED_MONITORING=false -> 503
+      process.env.ENABLE_SCHEDULED_MONITORING = "false";
+      const reqDisabled = new NextRequest("http://localhost:3000/api/internal/monitor/run", {
+        method: "POST",
+        headers: { Authorization: "Bearer super-high-entropy-secret-123456" },
+      });
+      const resDisabled = await runSchedulerRoute(reqDisabled);
+      expect(resDisabled.status).toBe(503);
     } finally {
       process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
-      process.env.SUPABASE_SERVICE_ROLE_KEY = prevService;
-      process.env.MONITOR_CRON_SECRET = prevSecret;
+      process.env.SUPABASE_SECRET_KEY = prevSecretKey;
+      process.env.MONITOR_CRON_SECRET = prevCronSecret;
+      process.env.ENABLE_SCHEDULED_MONITORING = prevEnabled;
     }
   });
 });

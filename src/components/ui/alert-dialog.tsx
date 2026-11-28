@@ -15,7 +15,7 @@ const AlertDialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <AlertDialogPrimitive.Overlay
     className={cn(
-      "fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px]",
+      "fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md transition-opacity duration-200",
       className
     )}
     {...props}
@@ -33,7 +33,7 @@ const AlertDialogContent = React.forwardRef<
     <AlertDialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border border-border bg-background p-6 text-foreground shadow-xl",
+        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-border bg-card/95 backdrop-blur-xl p-6 text-foreground shadow-2xl dark:shadow-[inset_0_1px_0_rgba(186,230,253,0.12),0_24px_64px_-16px_rgba(0,0,0,0.85)]",
         className
       )}
       {...props}
@@ -47,7 +47,10 @@ function AlertDialogHeader({
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={cn("flex flex-col space-y-2 text-left", className)} {...props} />
+    <div
+      className={cn("flex flex-col space-y-2 text-left", className)}
+      {...props}
+    />
   );
 }
 
@@ -58,7 +61,7 @@ function AlertDialogFooter({
   return (
     <div
       className={cn(
-        "flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2",
+        "flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 border-t border-border pt-4",
         className
       )}
       {...props}
@@ -72,7 +75,10 @@ const AlertDialogTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <AlertDialogPrimitive.Title
     ref={ref}
-    className={cn("font-display text-lg font-semibold", className)}
+    className={cn(
+      "font-display text-lg font-semibold tracking-tight text-foreground",
+      className
+    )}
     {...props}
   />
 ));

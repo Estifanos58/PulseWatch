@@ -22,6 +22,15 @@ export async function POST(request: NextRequest) {
   const readiness = getEnvReadiness();
   const configuredSecret = getMonitorCronSecret();
 
+  if (!readiness.schedulingEnabled) {
+    return NextResponse.json(
+      {
+        error: "Scheduled monitoring is disabled (ENABLE_SCHEDULED_MONITORING=false).",
+      },
+      { status: 503 }
+    );
+  }
+
   if (!readiness.supabaseServiceConfigured || !configuredSecret) {
     return NextResponse.json(
       {
@@ -72,6 +81,7 @@ export async function POST(request: NextRequest) {
       skippedReason: summary.skippedReason ?? null,
       monitorsDue: summary.monitorsDue,
       monitorsProcessed: summary.monitorsProcessed,
+      monitorsSkippedLease: summary.monitorsSkippedLease,
       checksSucceeded: summary.checksSucceeded,
       checksFailed: summary.checksFailed,
       notificationsSent: summary.notificationsSent,

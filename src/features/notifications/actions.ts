@@ -75,7 +75,7 @@ export async function sendTestEmailAction(
     });
 
     const admin = createSupabaseServiceClient();
-    await admin.from("notification_settings").upsert(
+    const { error: saveError } = await admin.from("notification_settings").upsert(
       {
         id: "owner",
         alert_email: recipient,
@@ -91,6 +91,13 @@ export async function sendTestEmailAction(
     );
 
     revalidatePath("/settings");
+
+    if (saveError) {
+      return {
+        ok: false,
+        error: `Email send ${result.ok ? "succeeded" : "failed"}, but failed to save audit status: ${sanitizeErrorMessage(saveError.message)}`,
+      };
+    }
 
     if (!result.ok) {
       return {

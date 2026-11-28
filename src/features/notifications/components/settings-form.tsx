@@ -83,7 +83,7 @@ export function SettingsForm({
     <div className="space-y-6">
       <form
         onSubmit={handleSave}
-        className="rounded-lg border border-border bg-card p-6 space-y-5"
+        className="console-panel rounded-xl p-6 space-y-5"
       >
         <div>
           <h2 className="font-display text-base font-semibold text-foreground">
@@ -96,7 +96,7 @@ export function SettingsForm({
         </div>
 
         {!resendConfigured ? (
-          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
+          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
             Resend credentials (<code className="font-mono">RESEND_API_KEY</code>{" "}
             and <code className="font-mono">ALERT_FROM_EMAIL</code>) are not
             configured on the server. Incidents will still be recorded and
@@ -108,7 +108,7 @@ export function SettingsForm({
         {error ? (
           <div
             role="alert"
-            className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+            className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-400"
           >
             {error}
           </div>
@@ -127,7 +127,7 @@ export function SettingsForm({
         </div>
 
         <div className="space-y-3 max-w-xl">
-          <div className="flex items-center justify-between rounded-md border border-border px-4 py-3">
+          <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
             <div className="pr-4">
               <Label htmlFor="notify-open" className="text-sm font-medium">
                 Confirmed Outage Alerts
@@ -144,7 +144,7 @@ export function SettingsForm({
             />
           </div>
 
-          <div className="flex items-center justify-between rounded-md border border-border px-4 py-3">
+          <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
             <div className="pr-4">
               <Label htmlFor="notify-resolved" className="text-sm font-medium">
                 Confirmed Recovery Alerts
@@ -180,7 +180,7 @@ export function SettingsForm({
 
         {settings.last_test_email_at ? (
           <div className="border-t border-border pt-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+            <Mail className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             <span>Last test email:</span>
             <LocalTimestamp
               iso={settings.last_test_email_at}

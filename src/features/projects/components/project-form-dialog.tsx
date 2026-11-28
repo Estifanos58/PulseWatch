@@ -52,8 +52,8 @@ export function ProjectFormDialog({
     Record<string, string[]>
   >({});
 
-  React.useEffect(() => {
-    if (open) {
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
       setName(project?.name ?? "");
       setSlug(project?.slug ?? "");
       setSlugTouched(mode === "edit");
@@ -63,7 +63,8 @@ export function ProjectFormDialog({
       setErrorMessage(null);
       setFieldErrors({});
     }
-  }, [open, project, mode]);
+    setOpen(nextOpen);
+  };
 
   const handleNameChange = (value: string) => {
     setName(value);
@@ -109,7 +110,7 @@ export function ProjectFormDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent>
         <DialogHeader>
@@ -126,7 +127,7 @@ export function ProjectFormDialog({
           {errorMessage ? (
             <div
               role="alert"
-              className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+              className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-400"
             >
               {errorMessage}
             </div>
@@ -142,7 +143,7 @@ export function ProjectFormDialog({
               required
             />
             {fieldErrors.name?.[0] ? (
-              <p className="text-xs text-red-500">{fieldErrors.name[0]}</p>
+              <p className="text-xs text-rose-500">{fieldErrors.name[0]}</p>
             ) : null}
           </div>
 
@@ -163,7 +164,7 @@ export function ProjectFormDialog({
               Used for routing and public status API references.
             </p>
             {fieldErrors.slug?.[0] ? (
-              <p className="text-xs text-red-500">{fieldErrors.slug[0]}</p>
+              <p className="text-xs text-rose-500">{fieldErrors.slug[0]}</p>
             ) : null}
           </div>
 
@@ -176,7 +177,7 @@ export function ProjectFormDialog({
               placeholder="Short description of this deployed application"
             />
             {fieldErrors.description?.[0] ? (
-              <p className="text-xs text-red-500">
+              <p className="text-xs text-rose-500">
                 {fieldErrors.description[0]}
               </p>
             ) : null}
@@ -196,7 +197,7 @@ export function ProjectFormDialog({
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
+            <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-3.5 py-2.5">
               <div className="pr-3">
                 <Label htmlFor="project-public" className="text-xs font-medium">
                   Publish in Public API

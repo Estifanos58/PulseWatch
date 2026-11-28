@@ -54,10 +54,49 @@ interface RawHopResponse {
   bodyText: string;
 }
 
+function createTimeoutError(timeoutMs: number): NodeJS.ErrnoException {
+  const err = new Error(`Request timed out after ${timeoutMs} ms`) as NodeJS.ErrnoException;
+  err.code = "ETIMEDOUT";
+  return err;
+}
+
+/**
+ * Races an async operation (such as DNS lookup) against the remaining wall-clock
+ * check deadline so a hanging resolver cannot exceed the configured timeout.
+ */
+function raceWithDeadline<T>(
+  promise: Promise<T>,
+  remainingMs: number,
+  totalTimeoutMs: number
+): Promise<T> {
+  if (remainingMs <= 0) {
+    return Promise.reject(createTimeoutError(totalTimeoutMs));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(createTimeoutError(totalTimeoutMs));
+    }, remainingMs);
+
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
  * Executes a single HTTP/HTTPS hop pinned directly to the already-validated IP
  * address via a custom `lookup` callback so Node.js NEVER performs a second DNS
  * lookup at socket-connect time (preventing DNS rebinding attacks).
+ *
+ * Uses a hard wall-clock deadline timer (in addition to socket timeout) so
+ * slow-drip response bodies and stalled TLS handshakes cannot bypass `timeoutMs`.
  */
 function executePinnedHop(params: {
   target: ResolvedSafeTarget;
@@ -67,6 +106,11 @@ function executePinnedHop(params: {
   maxBodyBytes: number;
 }): Promise<RawHopResponse> {
   return new Promise((resolve, reject) => {
+    if (params.timeoutMs <= 0) {
+      reject(createTimeoutError(params.timeoutMs));
+      return;
+    }
+
     const isHttps = params.target.url.protocol === "https:";
     const transport = isHttps ? https : http;
 
@@ -110,27 +154,43 @@ function executePinnedHop(params: {
     };
 
     let settled = false;
+    let activeRes: http.IncomingMessage | null = null;
+
+    const cleanupTimer = () => {
+      clearTimeout(wallClockTimer);
+    };
+
+    const finishSuccess = (result: RawHopResponse) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimer();
+      resolve(result);
+    };
+
     const finishError = (err: Error) => {
       if (settled) return;
       settled = true;
+      cleanupTimer();
       reject(err);
     };
 
     const req = transport.request(requestOptions, (res) => {
+      activeRes = res;
       const statusCode = res.statusCode ?? 0;
       const rawLocation = res.headers.location;
       const locationHeader = Array.isArray(rawLocation)
         ? rawLocation[0] ?? null
         : rawLocation ?? null;
 
-      if (REDIRECT_STATUS_CODES.has(statusCode) || !params.readBody || params.method === "HEAD") {
+      if (
+        REDIRECT_STATUS_CODES.has(statusCode) ||
+        !params.readBody ||
+        params.method === "HEAD"
+      ) {
         // Drain/destroy socket immediately without reading large payloads
         res.resume();
         res.destroy();
-        if (!settled) {
-          settled = true;
-          resolve({ statusCode, locationHeader, bodyText: "" });
-        }
+        finishSuccess({ statusCode, locationHeader, bodyText: "" });
         return;
       }
 
@@ -141,14 +201,14 @@ function executePinnedHop(params: {
         if (settled) return;
         const remaining = params.maxBodyBytes - totalBytes;
         if (remaining > 0) {
-          const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+          const slice =
+            chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
           chunks.push(slice);
           totalBytes += slice.length;
         }
         if (totalBytes >= params.maxBodyBytes) {
           res.destroy();
-          settled = true;
-          resolve({
+          finishSuccess({
             statusCode,
             locationHeader,
             bodyText: Buffer.concat(chunks).toString("utf8"),
@@ -157,9 +217,7 @@ function executePinnedHop(params: {
       });
 
       res.on("end", () => {
-        if (settled) return;
-        settled = true;
-        resolve({
+        finishSuccess({
           statusCode,
           locationHeader,
           bodyText: Buffer.concat(chunks).toString("utf8"),
@@ -173,10 +231,24 @@ function executePinnedHop(params: {
       });
     });
 
+    const wallClockTimer = setTimeout(() => {
+      const err = createTimeoutError(params.timeoutMs);
+      if (activeRes && !activeRes.destroyed) {
+        activeRes.destroy(err);
+      }
+      if (!req.destroyed) {
+        req.destroy(err);
+      }
+      finishError(err);
+    }, params.timeoutMs);
+
     req.setTimeout(params.timeoutMs, () => {
-      const err = new Error(`Request timed out after ${params.timeoutMs} ms`);
-      (err as NodeJS.ErrnoException).code = "ETIMEDOUT";
+      const err = createTimeoutError(params.timeoutMs);
+      if (activeRes && !activeRes.destroyed) {
+        activeRes.destroy(err);
+      }
       req.destroy(err);
+      finishError(err);
     });
 
     req.on("error", (err) => {
@@ -270,6 +342,7 @@ export async function executeMonitorCheck(
 ): Promise<CheckExecutionResult> {
   const startedDate = new Date();
   const startMono = performance.now();
+  const deadlineMono = startMono + config.timeoutMs;
   const maxRedirects = options.maxRedirects ?? MONITORING_DEFAULTS.MAX_REDIRECT_HOPS;
   const runHop = options.hopExecutor ?? executePinnedHop;
 
@@ -279,35 +352,35 @@ export async function executeMonitorCheck(
 
   try {
     while (true) {
-      const elapsedSoFar = performance.now() - startMono;
-      const remainingTimeoutMs = Math.max(250, Math.round(config.timeoutMs - elapsedSoFar));
-      if (elapsedSoFar >= config.timeoutMs) {
-        const completedAt = new Date().toISOString();
-        return {
-          startedAt: startedDate.toISOString(),
-          completedAt,
-          outcome: "timeout",
-          httpStatus: null,
-          responseTimeMs: Math.round(elapsedSoFar),
-          errorCode: "timeout",
-          errorSummary: `Request timed out after ${config.timeoutMs} ms`,
-          redirectCount,
-        };
+      const remainingBeforeDns = Math.floor(deadlineMono - performance.now());
+      if (remainingBeforeDns <= 0) {
+        throw createTimeoutError(config.timeoutMs);
       }
 
-      // Revalidate destination URL and pin resolved public IP before EVERY hop
-      const safeTarget = await resolveAndValidateTarget(
-        currentUrl,
-        options.dnsLookupFn
+      // Revalidate destination URL and pin resolved public IP before EVERY hop,
+      // bounded by the remaining overall wall-clock check deadline.
+      const safeTarget = await raceWithDeadline(
+        resolveAndValidateTarget(currentUrl, options.dnsLookupFn),
+        remainingBeforeDns,
+        config.timeoutMs
       );
 
-      const response = await runHop({
-        target: safeTarget,
-        method: currentMethod,
-        timeoutMs: remainingTimeoutMs,
-        readBody: Boolean(config.expectedBodyText),
-        maxBodyBytes: MONITORING_DEFAULTS.MAX_RESPONSE_BODY_BYTES,
-      });
+      const remainingBeforeHop = Math.floor(deadlineMono - performance.now());
+      if (remainingBeforeHop <= 0) {
+        throw createTimeoutError(config.timeoutMs);
+      }
+
+      const response = await raceWithDeadline(
+        runHop({
+          target: safeTarget,
+          method: currentMethod,
+          timeoutMs: remainingBeforeHop,
+          readBody: Boolean(config.expectedBodyText),
+          maxBodyBytes: MONITORING_DEFAULTS.MAX_RESPONSE_BODY_BYTES,
+        }),
+        remainingBeforeHop,
+        config.timeoutMs
+      );
 
       if (REDIRECT_STATUS_CODES.has(response.statusCode)) {
         if (!response.locationHeader) {

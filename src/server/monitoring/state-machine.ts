@@ -207,3 +207,58 @@ export function evaluateMonitorTransition(
     incidentStartedAt: null,
   };
 }
+
+/**
+ * Returns true if an incoming check completed strictly earlier than the
+ * monitor's latest persisted `last_checked_at` timestamp. Such out-of-order
+ * completions may be recorded for historical completeness, but must NEVER
+ * overwrite current operational status or incident counters.
+ */
+export function isOutOfOrderCheck(
+  lastCheckedAt: string | null | undefined,
+  completedAt: string
+): boolean {
+  if (!lastCheckedAt) return false;
+  const lastMs = Date.parse(lastCheckedAt);
+  const completedMs = Date.parse(completedAt);
+  if (Number.isNaN(lastMs) || Number.isNaN(completedMs)) return false;
+  return completedMs < lastMs;
+}
+
+export interface MonitorTargetConfigSnapshot {
+  target_url: string;
+  http_method: string;
+  expected_status_codes: number[] | null;
+  expected_body_text: string | null;
+}
+
+function normalizeExpectedCodes(codes: number[] | null | undefined): string {
+  if (!codes || codes.length === 0) return "";
+  return Array.from(new Set(codes))
+    .sort((a, b) => a - b)
+    .join(",");
+}
+
+/**
+ * Determines whether a monitor edit changed its target endpoint or check
+ * assertion contract (`target_url`, `http_method`, `expected_status_codes`,
+ * `expected_body_text`). When true, operational state and streak counters
+ * must reset cleanly so the new endpoint never inherits stale failure state.
+ */
+export function hasMonitorTargetConfigChanged(
+  previous: MonitorTargetConfigSnapshot,
+  next: MonitorTargetConfigSnapshot
+): boolean {
+  if (previous.target_url.trim() !== next.target_url.trim()) return true;
+  if (previous.http_method !== next.http_method) return true;
+  if (
+    normalizeExpectedCodes(previous.expected_status_codes) !==
+    normalizeExpectedCodes(next.expected_status_codes)
+  ) {
+    return true;
+  }
+  const prevBody = previous.expected_body_text?.trim() ?? "";
+  const nextBody = next.expected_body_text?.trim() ?? "";
+  if (prevBody !== nextBody) return true;
+  return false;
+}

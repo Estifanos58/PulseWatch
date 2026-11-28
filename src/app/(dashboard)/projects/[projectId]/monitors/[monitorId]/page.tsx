@@ -29,19 +29,22 @@ export default async function MonitorDetailPage({
 
   return (
     <div className="space-y-8">
-      {/* Breadcrumb & Header */}
-      <div className="space-y-3 border-b border-border pb-5">
+      {/* Breadcrumb & Telemetry Header */}
+      <section className="console-panel rounded-xl p-6 space-y-4">
         <nav
           aria-label="Breadcrumb"
           className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
         >
-          <Link href="/projects" className="hover:text-foreground">
+          <Link
+            href="/projects"
+            className="hover:text-primary transition-colors"
+          >
             Projects
           </Link>
           <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
           <Link
             href={`/projects/${project.id}`}
-            className="hover:text-foreground"
+            className="hover:text-primary transition-colors"
           >
             {project.name}
           </Link>
@@ -52,7 +55,7 @@ export default async function MonitorDetailPage({
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="font-display text-2xl font-bold tracking-tight text-foreground">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground text-balance">
                 {monitor.name}
               </h1>
               <StatusIndicator
@@ -62,7 +65,7 @@ export default async function MonitorDetailPage({
               />
             </div>
 
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <span>{formatMonitorType(monitor.type)}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono text-foreground">
@@ -73,7 +76,7 @@ export default async function MonitorDetailPage({
                 Last check:{" "}
                 <LocalTimestamp
                   iso={monitor.last_checked_at}
-                  className="font-mono text-foreground"
+                  className="font-mono tabular-nums text-foreground"
                 />
               </span>
               <span aria-hidden="true">·</span>
@@ -81,7 +84,7 @@ export default async function MonitorDetailPage({
                 Last success:{" "}
                 <LocalTimestamp
                   iso={monitor.last_succeeded_at}
-                  className="font-mono text-foreground"
+                  className="font-mono tabular-nums text-foreground"
                 />
               </span>
             </div>
@@ -91,20 +94,23 @@ export default async function MonitorDetailPage({
             <MonitorControls monitor={monitor} redirectAfterDelete />
           </div>
         </div>
-      </div>
+      </section>
 
       {/* Explicit Stale Data Warning */}
       {monitor.is_stale && monitor.is_active ? (
         <div
           role="status"
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-start gap-3 text-xs text-amber-800 dark:text-amber-300"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-5 py-4 flex items-start gap-3 text-xs text-amber-800 dark:text-amber-300"
         >
-          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <AlertTriangle
+            className="h-4 w-4 shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
           <div>
-            <p className="font-medium">
+            <p className="font-semibold">
               Monitoring data is stale — represented conservatively as Unknown
             </p>
-            <p className="mt-0.5 text-amber-700/90 dark:text-amber-300/80">
+            <p className="mt-1 text-amber-700/90 dark:text-amber-300/80 leading-relaxed">
               No completed check has been recorded within the freshness window (
               {monitor.stale_after_seconds}s = 3 × {monitor.interval_seconds}s
               interval). Verify your Supabase Cron job or run a manual check.
@@ -113,43 +119,43 @@ export default async function MonitorDetailPage({
         </div>
       ) : null}
 
-      {/* Configuration Summary Strip */}
+      {/* Calibrated Configuration Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+        <div className="console-panel rounded-xl px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Interval</p>
-          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+          <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.interval_seconds}s
           </p>
         </div>
-        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+        <div className="console-panel rounded-xl px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Timeout</p>
-          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+          <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.timeout_ms} ms
           </p>
         </div>
-        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+        <div className="console-panel rounded-xl px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Slow Threshold</p>
-          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+          <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.slow_threshold_ms} ms
           </p>
         </div>
-        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+        <div className="console-panel rounded-xl px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Expected HTTP</p>
-          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+          <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.expected_status_codes?.length
               ? monitor.expected_status_codes.join(", ")
               : "Any 2xx"}
           </p>
         </div>
-        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+        <div className="console-panel rounded-xl px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Down / Recovery</p>
-          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+          <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.failure_threshold} fail / {monitor.recovery_threshold} ok
           </p>
         </div>
-        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+        <div className="console-panel rounded-xl px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Current Streak</p>
-          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+          <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.consecutive_failures > 0
               ? `${monitor.consecutive_failures} failed`
               : `${monitor.consecutive_successes} passed`}
@@ -157,7 +163,7 @@ export default async function MonitorDetailPage({
         </div>
       </div>
 
-      {/* 24h / 7d / 30d Analytics + Chart + Check Ledger */}
+      {/* 24h / 7d / 30d Analytics + Glowing Chart + Check Ledger */}
       <MonitorAnalyticsView
         metricsByWindow={metricsByWindow}
         recentChecks={recentChecks}
@@ -165,8 +171,8 @@ export default async function MonitorDetailPage({
       />
 
       {/* Monitor Incident History */}
-      <section className="rounded-lg border border-border bg-card overflow-hidden">
-        <div className="border-b border-border px-5 py-3.5 flex items-center justify-between">
+      <section className="console-panel rounded-xl overflow-hidden">
+        <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex items-center justify-between">
           <h2 className="font-display text-sm font-semibold text-foreground">
             Incident History
           </h2>
@@ -185,14 +191,14 @@ export default async function MonitorDetailPage({
               <Link
                 key={inc.id}
                 href={`/incidents/${inc.id}`}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-3.5 hover:bg-muted/40 transition-colors"
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-4 hover:bg-primary/[0.04] transition-colors"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 text-xs">
                     <span
                       className={`font-semibold capitalize ${
                         inc.state === "open"
-                          ? "text-red-600 dark:text-red-400"
+                          ? "text-rose-600 dark:text-rose-400"
                           : "text-emerald-600 dark:text-emerald-400"
                       }`}
                     >
