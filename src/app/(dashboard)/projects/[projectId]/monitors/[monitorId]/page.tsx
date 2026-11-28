@@ -1,0 +1,225 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { AlertTriangle, ChevronRight } from "lucide-react";
+import { LocalTimestamp } from "@/components/shared/local-timestamp";
+import { StatusIndicator } from "@/components/shared/status-indicator";
+import { MonitorAnalyticsView } from "@/features/analytics/components/monitor-analytics-view";
+import { MonitorControls } from "@/features/monitors/components/monitor-row-controls";
+import {
+  formatIncidentDuration,
+  formatMonitorType,
+} from "@/lib/formatting";
+import { getMonitorDetailById } from "@/server/repositories/pulsewatch-repository";
+
+export const dynamic = "force-dynamic";
+
+export default async function MonitorDetailPage({
+  params,
+}: {
+  params: Promise<{ projectId: string; monitorId: string }>;
+}) {
+  const { projectId, monitorId } = await params;
+  const detail = await getMonitorDetailById(monitorId);
+
+  if (!detail || detail.project.id !== projectId) {
+    notFound();
+  }
+
+  const { project, monitor, metricsByWindow, recentChecks, incidents } = detail;
+
+  return (
+    <div className="space-y-8">
+      {/* Breadcrumb & Header */}
+      <div className="space-y-3 border-b border-border pb-5">
+        <nav
+          aria-label="Breadcrumb"
+          className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+        >
+          <Link href="/projects" className="hover:text-foreground">
+            Projects
+          </Link>
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          <Link
+            href={`/projects/${project.id}`}
+            className="hover:text-foreground"
+          >
+            {project.name}
+          </Link>
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="text-foreground font-medium">{monitor.name}</span>
+        </nav>
+
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="font-display text-2xl font-bold tracking-tight text-foreground">
+                {monitor.name}
+              </h1>
+              <StatusIndicator
+                status={monitor.effective_status}
+                stale={monitor.is_stale}
+                size="md"
+              />
+            </div>
+
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>{formatMonitorType(monitor.type)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-foreground">
+                {monitor.http_method} {monitor.display_target}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Last check:{" "}
+                <LocalTimestamp
+                  iso={monitor.last_checked_at}
+                  className="font-mono text-foreground"
+                />
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Last success:{" "}
+                <LocalTimestamp
+                  iso={monitor.last_succeeded_at}
+                  className="font-mono text-foreground"
+                />
+              </span>
+            </div>
+          </div>
+
+          <div className="shrink-0">
+            <MonitorControls monitor={monitor} redirectAfterDelete />
+          </div>
+        </div>
+      </div>
+
+      {/* Explicit Stale Data Warning */}
+      {monitor.is_stale && monitor.is_active ? (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-start gap-3 text-xs text-amber-800 dark:text-amber-300"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <p className="font-medium">
+              Monitoring data is stale — represented conservatively as Unknown
+            </p>
+            <p className="mt-0.5 text-amber-700/90 dark:text-amber-300/80">
+              No completed check has been recorded within the freshness window (
+              {monitor.stale_after_seconds}s = 3 × {monitor.interval_seconds}s
+              interval). Verify your Supabase Cron job or run a manual check.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Configuration Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+          <p className="text-[11px] text-muted-foreground">Interval</p>
+          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+            {monitor.interval_seconds}s
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+          <p className="text-[11px] text-muted-foreground">Timeout</p>
+          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+            {monitor.timeout_ms} ms
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+          <p className="text-[11px] text-muted-foreground">Slow Threshold</p>
+          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+            {monitor.slow_threshold_ms} ms
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+          <p className="text-[11px] text-muted-foreground">Expected HTTP</p>
+          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+            {monitor.expected_status_codes?.length
+              ? monitor.expected_status_codes.join(", ")
+              : "Any 2xx"}
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+          <p className="text-[11px] text-muted-foreground">Down / Recovery</p>
+          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+            {monitor.failure_threshold} fail / {monitor.recovery_threshold} ok
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+          <p className="text-[11px] text-muted-foreground">Current Streak</p>
+          <p className="mt-1 font-mono text-sm font-medium tabular-nums text-foreground">
+            {monitor.consecutive_failures > 0
+              ? `${monitor.consecutive_failures} failed`
+              : `${monitor.consecutive_successes} passed`}
+          </p>
+        </div>
+      </div>
+
+      {/* 24h / 7d / 30d Analytics + Chart + Check Ledger */}
+      <MonitorAnalyticsView
+        metricsByWindow={metricsByWindow}
+        recentChecks={recentChecks}
+        slowThresholdMs={monitor.slow_threshold_ms}
+      />
+
+      {/* Monitor Incident History */}
+      <section className="rounded-lg border border-border bg-card overflow-hidden">
+        <div className="border-b border-border px-5 py-3.5 flex items-center justify-between">
+          <h2 className="font-display text-sm font-semibold text-foreground">
+            Incident History
+          </h2>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {incidents.length} recorded
+          </span>
+        </div>
+
+        {incidents.length === 0 ? (
+          <div className="p-6 text-xs text-muted-foreground">
+            No confirmed incidents have occurred for this monitor.
+          </div>
+        ) : (
+          <div className="divide-y divide-border">
+            {incidents.map((inc) => (
+              <Link
+                key={inc.id}
+                href={`/incidents/${inc.id}`}
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-3.5 hover:bg-muted/40 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span
+                      className={`font-semibold capitalize ${
+                        inc.state === "open"
+                          ? "text-red-600 dark:text-red-400"
+                          : "text-emerald-600 dark:text-emerald-400"
+                      }`}
+                    >
+                      {inc.state}
+                    </span>
+                    <span className="text-muted-foreground">·</span>
+                    <span className="font-mono text-foreground">
+                      {inc.reason_code}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1 truncate">
+                    {inc.summary}
+                  </p>
+                </div>
+                <div className="text-xs font-mono tabular-nums text-muted-foreground shrink-0">
+                  <span>
+                    Duration:{" "}
+                    {formatIncidentDuration(inc.started_at, inc.resolved_at)}
+                  </span>
+                  <span className="mx-2">·</span>
+                  <LocalTimestamp iso={inc.detected_at} mode="full" />
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

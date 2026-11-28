@@ -1,0 +1,6 @@
+{
+  "name": "PulseWatch",
+  "description": "Private, single-owner uptime and availability monitoring platform built as a Next.js modular monolith with Supabase PostgreSQL, scheduled monitoring, Resend alerting, and a sanitized public status API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

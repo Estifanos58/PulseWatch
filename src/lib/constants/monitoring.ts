@@ -1,0 +1,93 @@
+export const MONITOR_STATUSES = [
+  "unknown",
+  "operational",
+  "degraded",
+  "down",
+] as const;
+
+export type MonitorStatus = (typeof MONITOR_STATUSES)[number];
+
+export const MONITOR_TYPES = [
+  "frontend",
+  "backend",
+  "health",
+  "custom",
+] as const;
+
+export type MonitorType = (typeof MONITOR_TYPES)[number];
+
+export const HTTP_METHODS = ["GET", "HEAD"] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+export const CHECK_OUTCOMES = [
+  "success",
+  "slow",
+  "failure",
+  "timeout",
+] as const;
+
+export type CheckOutcome = (typeof CHECK_OUTCOMES)[number];
+
+export const INCIDENT_STATES = ["open", "resolved"] as const;
+export type IncidentState = (typeof INCIDENT_STATES)[number];
+
+export const NOTIFICATION_EVENT_TYPES = [
+  "incident_opened",
+  "incident_resolved",
+] as const;
+
+export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
+
+export const DELIVERY_STATUSES = [
+  "pending",
+  "sending",
+  "sent",
+  "failed",
+] as const;
+
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+
+export const MONITORING_RUN_STATUSES = [
+  "running",
+  "completed",
+  "partial",
+  "failed",
+  "skipped",
+] as const;
+
+export type MonitoringRunStatus = (typeof MONITORING_RUN_STATUSES)[number];
+
+export const MONITORING_DEFAULTS = {
+  INTERVAL_SECONDS: 60,
+  MIN_INTERVAL_SECONDS: 60,
+  MAX_INTERVAL_SECONDS: 3600,
+  TIMEOUT_MS: 10_000,
+  MIN_TIMEOUT_MS: 1_000,
+  MAX_TIMEOUT_MS: 20_000,
+  SLOW_THRESHOLD_MS: 2_000,
+  MIN_SLOW_THRESHOLD_MS: 100,
+  MAX_SLOW_THRESHOLD_MS: 20_000,
+  FAILURE_THRESHOLD: 3,
+  RECOVERY_THRESHOLD: 2,
+  MIN_THRESHOLD: 1,
+  MAX_THRESHOLD: 10,
+  STALE_MULTIPLIER: 3,
+  MAX_REDIRECT_HOPS: 3,
+  MAX_RESPONSE_BODY_BYTES: 65_536, // 64 KiB cap for plain-text body assertion
+  BATCH_LIMIT: 25,
+  CONCURRENCY_LIMIT: 10,
+  RUN_BUDGET_MS: 45_000,
+  LEASE_TTL_SECONDS: 55,
+  LEASE_LOCK_KEY: "pulsewatch:monitor-runner",
+  OUTBOX_MAX_ATTEMPTS: 5,
+  OUTBOX_BATCH_LIMIT: 10,
+  MANUAL_CHECK_COOLDOWN_MS: 15_000,
+} as const;
+
+export const ANALYTICS_WINDOWS = {
+  "24h": { label: "Last 24 hours", hours: 24 },
+  "7d": { label: "Last 7 days", hours: 24 * 7 },
+  "30d": { label: "Last 30 days", hours: 24 * 30 },
+} as const;
+
+export type AnalyticsWindowKey = keyof typeof ANALYTICS_WINDOWS;
