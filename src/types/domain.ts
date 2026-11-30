@@ -1,10 +1,16 @@
 import type {
   AnalyticsWindowKey,
+  DeploymentEnvironment,
+  DeploymentProvider,
+  DeploymentStatus,
   MonitorStatus,
   MonitorType,
 } from "@/lib/constants/monitoring";
 import type {
+  DeploymentIntegrationRecord,
+  DeploymentRecord,
   IncidentRecord,
+  MaintenanceWindowRecord,
   MonitorCheckRecord,
   MonitorRecord,
   MonitoringRunRecord,
@@ -19,6 +25,7 @@ export interface EffectiveMonitorView extends MonitorRecord {
   is_stale: boolean;
   stale_after_seconds: number;
   display_target: string;
+  in_maintenance?: boolean;
 }
 
 export interface ProjectWithMonitors extends ProjectRecord {
@@ -28,6 +35,27 @@ export interface ProjectWithMonitors extends ProjectRecord {
   open_incident_count: number;
   last_checked_at: string | null;
   last_succeeded_at: string | null;
+  active_maintenance_count?: number;
+  latest_deployment?: DeploymentRecord | null;
+}
+
+export interface DeploymentWithContext extends DeploymentRecord {
+  project_name: string;
+  project_slug: string;
+  integration_label: string | null;
+}
+
+export interface DeploymentIntegrationWithProject
+  extends DeploymentIntegrationRecord {
+  project_name: string;
+  project_slug: string;
+}
+
+export interface DeploymentCorrelation {
+  deployment: DeploymentWithContext;
+  minutesBeforeIncident: number;
+  proximity: "high_proximity" | "moderate_proximity";
+  note: string;
 }
 
 export interface IncidentWithContext extends IncidentRecord {
@@ -37,6 +65,15 @@ export interface IncidentWithContext extends IncidentRecord {
   project_name: string;
   project_slug: string;
   notifications: NotificationOutboxRecord[];
+  correlatedDeployments?: DeploymentCorrelation[];
+  recentProjectDeployments?: DeploymentWithContext[];
+}
+
+export interface MaintenanceWindowWithContext extends MaintenanceWindowRecord {
+  project_name: string;
+  project_slug: string;
+  monitor_names: string[];
+  state: "scheduled" | "active" | "completed" | "canceled";
 }
 
 export interface WindowMetrics {
@@ -56,6 +93,15 @@ export interface WindowMetrics {
   maxResponseTimeMs: number | null;
 }
 
+export interface StaleMonitorAlert {
+  id: string;
+  project_id: string;
+  project_name: string;
+  name: string;
+  last_checked_at: string | null;
+  interval_seconds: number;
+}
+
 export interface DashboardSummary {
   overallStatus: MonitorStatus;
   totalProjects: number;
@@ -63,14 +109,43 @@ export interface DashboardSummary {
   pausedMonitors: number;
   statusCounts: Record<MonitorStatus, number>;
   staleMonitorCount: number;
+  staleMonitors?: StaleMonitorAlert[];
   openIncidents: IncidentWithContext[];
   projects: ProjectWithMonitors[];
   latestRun: MonitoringRunRecord | null;
   lastSuccessfulRun: MonitoringRunRecord | null;
+  recentEngineErrors?: MonitoringRunRecord[];
+  activeMaintenanceWindows?: MaintenanceWindowWithContext[];
   pendingNotificationCount: number;
   failedNotificationCount: number;
   stuckNotificationCount: number;
+  databaseConnected?: boolean;
+  databaseLatencyMs?: number | null;
   generatedAt: string;
+}
+
+export interface DeploymentsOverviewData {
+  deployments: DeploymentWithContext[];
+  integrations: DeploymentIntegrationWithProject[];
+  projects: Array<{ id: string; name: string; slug: string }>;
+  stats: {
+    total: number;
+    successful: number;
+    failed: number;
+    running: number;
+    canceled: number;
+    successRatePercent: number | null;
+    latestDeployment: DeploymentWithContext | null;
+    byProvider: Record<
+      DeploymentProvider,
+      { total: number; successful: number; failed: number; running: number }
+    >;
+    byEnvironment: Record<
+      DeploymentEnvironment,
+      { total: number; successful: number; failed: number }
+    >;
+    byStatus: Record<DeploymentStatus, number>;
+  };
 }
 
 export interface PublicComponentStatus {
@@ -141,6 +216,11 @@ export interface OperationalHealthSummary {
     lastCompletedRunAt: string | null;
     lastSuccessfulRunAt: string | null;
     minutesSinceLastSuccess: number | null;
+    missedIntervalsEstimate?: number;
+    recentErrorCount?: number;
+  };
+  monitors?: {
+    staleCount: number;
   };
   notifications: {
     emailProviderConfigured: boolean;

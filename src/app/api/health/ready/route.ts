@@ -6,9 +6,13 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * Readiness probe: verifies required environment configuration AND live
- * PostgreSQL connectivity. Returns 200 only when ready to serve requests,
- * and 503 when unconfigured or unable to reach the database.
+ * Sanitized readiness probe for external infrastructure checks (e.g. Vercel,
+ * load balancers, deployment health gates).
+ *
+ * Verifies required server configuration and live PostgreSQL connectivity
+ * internally, returning 200 (`ready`) or 503 (`not_ready`) WITHOUT exposing
+ * environment variable names, database error strings, latencies, scheduler
+ * history, or notification queue counts to unauthenticated callers.
  */
 export async function GET() {
   const readiness = getEnvReadiness();
@@ -22,18 +26,9 @@ export async function GET() {
   return NextResponse.json(
     {
       service: "pulsewatch",
+      ready,
       status: ready ? "ready" : "not_ready",
       timestamp: new Date().toISOString(),
-      checks: {
-        configuration: {
-          ok:
-            readiness.isReadyForDashboard &&
-            (!readiness.isProduction || readiness.isReadyForProduction),
-          missingCoreVars: readiness.missingCoreVars,
-          missingProductionVars: readiness.missingProductionVars,
-        },
-        database,
-      },
     },
     {
       status: ready ? 200 : 503,

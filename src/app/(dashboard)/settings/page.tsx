@@ -1,11 +1,13 @@
 import Link from "next/link";
-import { ExternalLink } from "lucide-react";
+import { Activity, ExternalLink } from "lucide-react";
 import { CopyButton } from "@/components/shared/copy-button";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import { SettingsForm } from "@/features/notifications/components/settings-form";
 import { formatDurationMs } from "@/lib/formatting";
 import { requireOwnerPage } from "@/server/auth/owner";
+import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { getAppBaseUrl, getEnvReadiness } from "@/server/env";
+import { getOperationalHealthSummary } from "@/server/health/status";
 import {
   getNotificationSettings,
   getRecentMonitoringRuns,
@@ -14,17 +16,21 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
-  const [owner, settings, recentRuns] = await Promise.all([
-    requireOwnerPage(),
-    getNotificationSettings(),
-    getRecentMonitoringRuns(10),
-  ]);
+  const [owner, settings, recentRuns, health] = await withSchemaSetupRedirect(
+    () =>
+      Promise.all([
+        requireOwnerPage(),
+        getNotificationSettings(),
+        getRecentMonitoringRuns(12),
+        getOperationalHealthSummary(),
+      ])
+  );
 
   const readiness = getEnvReadiness();
   let baseUrl = "https://your-pulsewatch-domain";
   let copyableEndpoint = "/api/public/v1/status";
   try {
-    baseUrl = getAppBaseUrl();
+    baseUrl = getAppBaseUrl().replace(/\/+$/, "");
     copyableEndpoint = `${baseUrl}/api/public/v1/status`;
   } catch {
     baseUrl = "https://your-pulsewatch-domain (set APP_BASE_URL)";
@@ -37,9 +43,73 @@ export default async function SettingsPage() {
           Settings &amp; Operations
         </h1>
         <p className="mt-1.5 text-xs text-muted-foreground">
-          Alert preferences, Resend delivery verification, scheduler history,
-          and public API reference.
+          Alert preferences, platform self-monitoring diagnostics, scheduler
+          history, and public API reference.
         </p>
+      </section>
+
+      {/* Platform Self-Monitoring Diagnostics */}
+      <section className="console-panel rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-semibold text-foreground flex items-center gap-2">
+              <Activity className="h-4 w-4 text-primary" aria-hidden="true" />
+              <span>Operational Diagnostics (Owner-Only)</span>
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Live internal health of PulseWatch itself — separate from target
+              project availability. Detailed{" "}
+              <code className="font-mono text-foreground">/api/health</code>{" "}
+              diagnostics require owner auth or server bearer token.
+            </p>
+          </div>
+          <span
+            className={`font-mono text-xs font-semibold uppercase ${
+              health.status === "healthy"
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-amber-600 dark:text-amber-400"
+            }`}
+          >
+            Platform: {health.status}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="rounded-lg border border-border bg-background/60 p-3.5 space-y-1">
+            <p className="text-muted-foreground">Database Connectivity</p>
+            <p className="font-mono font-semibold text-foreground capitalize">
+              {health.database.status}
+              {health.database.latencyMs !== null
+                ? ` · ${health.database.latencyMs}ms`
+                : ""}
+            </p>
+            <p className="text-[11px] text-muted-foreground truncate">
+              Key: {health.configuration.supabaseKeySource}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-border bg-background/60 p-3.5 space-y-1">
+            <p className="text-muted-foreground">Scheduler &amp; Missed Runs</p>
+            <p className="font-mono font-semibold text-foreground capitalize">
+              {health.scheduler.status}
+            </p>
+            <p className="text-[11px] font-mono text-muted-foreground">
+              Missed est: {health.scheduler.missedIntervalsEstimate ?? 0} ·
+              Stale monitors: {health.monitors?.staleCount ?? 0}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-border bg-background/60 p-3.5 space-y-1">
+            <p className="text-muted-foreground">Notification Outbox</p>
+            <p className="font-mono font-semibold text-foreground">
+              {health.notifications.pendingCount} pending ·{" "}
+              {health.notifications.failedCount} failed
+            </p>
+            <p className="text-[11px] font-mono text-muted-foreground">
+              Stuck (&gt;2m): {health.notifications.stuckSendingCount}
+            </p>
+          </div>
+        </div>
       </section>
 
       {/* Email Notifications & Test Email */}
@@ -48,7 +118,7 @@ export default async function SettingsPage() {
         resendConfigured={readiness.resendConfigured}
       />
 
-      {/* Public Status API Reference */}
+      {/* Public Status API */}
       <section className="console-panel rounded-xl p-6 space-y-4">
         <div>
           <h2 className="font-display text-base font-semibold text-foreground">
@@ -175,16 +245,18 @@ export default async function SettingsPage() {
         )}
       </section>
 
-      {/* Access Mode */}
+      {/* Access Mode & Security Boundary */}
       <section className="console-panel rounded-xl p-6 space-y-2">
         <h2 className="font-display text-sm font-semibold text-foreground">
-          Direct Console Access
+          Workspace Access &amp; Health Endpoints
         </h2>
         <p className="text-xs text-muted-foreground leading-relaxed">
-          Sign-in is disabled for this workspace ({owner.email}). Server-only
-          database keys, email API keys, and the{" "}
-          <code className="font-mono text-foreground">MONITOR_CRON_SECRET</code>{" "}
-          bearer token remain strictly on the server.
+          Authenticated owner workspace ({owner.email}). Public liveness (
+          <code className="font-mono text-foreground">/api/health/live</code>)
+          and sanitized readiness (
+          <code className="font-mono text-foreground">/api/health/ready</code>)
+          remain accessible for external probes without exposing internal
+          diagnostics or environment variable names.
         </p>
       </section>
     </div>

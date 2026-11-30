@@ -3,14 +3,21 @@ import { ArrowRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import { StatusIndicator } from "@/components/shared/status-indicator";
+import {
+  DeploymentStatusIndicator,
+  formatDeploymentProvider,
+} from "@/features/deployments/components/deployment-status-badge";
 import { ProjectActionsBar } from "@/features/projects/components/project-actions-menu";
 import { ProjectFormDialog } from "@/features/projects/components/project-form-dialog";
+import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { getDashboardSummary } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
 
 export default async function ProjectsPage() {
-  const summary = await getDashboardSummary({ includeArchived: true });
+  const summary = await withSchemaSetupRedirect(() =>
+    getDashboardSummary({ includeArchived: true })
+  );
   const activeProjects = summary.projects.filter((p) => !p.archived_at);
   const archivedProjects = summary.projects.filter((p) =>
     Boolean(p.archived_at)
@@ -68,9 +75,10 @@ export default async function ProjectsPage() {
               <thead>
                 <tr className="border-b border-border bg-card-elevated/40 text-muted-foreground">
                   <th className="px-5 py-3 font-medium">Project</th>
-                  <th className="px-4 py-3 font-medium">Aggregated Status</th>
+                  <th className="px-4 py-3 font-medium">Environment</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium">Latest Deploy</th>
                   <th className="px-4 py-3 font-medium text-right">Monitors</th>
-                  <th className="px-4 py-3 font-medium">Public API</th>
                   <th className="px-4 py-3 font-medium text-right">
                     Last Checked
                   </th>
@@ -90,26 +98,46 @@ export default async function ProjectsPage() {
                       >
                         {project.name}
                       </Link>
-                      <div className="mt-0.5 text-[11px] text-muted-foreground flex items-center gap-1.5">
+                      <div className="mt-0.5 text-[11px] text-muted-foreground flex flex-wrap items-center gap-1.5">
                         <span className="font-mono">{project.slug}</span>
-                        {project.description ? (
+                        {project.category ? (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="truncate max-w-xs">
-                              {project.description}
+                            <span>{project.category}</span>
+                          </>
+                        ) : null}
+                        {project.tags && project.tags.length > 0 ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">
+                              {project.tags.slice(0, 3).map((t) => `#${t}`).join(" ")}
                             </span>
                           </>
                         ) : null}
                       </div>
                     </td>
+                    <td className="px-4 py-4 capitalize text-muted-foreground whitespace-nowrap">
+                      {project.environment ?? "production"}
+                    </td>
                     <td className="px-4 py-4">
                       <StatusIndicator status={project.aggregated_status} />
                     </td>
+                    <td className="px-4 py-4 whitespace-nowrap">
+                      {project.latest_deployment ? (
+                        <div className="flex items-center gap-1.5">
+                          <DeploymentStatusIndicator
+                            status={project.latest_deployment.status}
+                          />
+                          <span className="text-[11px] text-muted-foreground">
+                            ({formatDeploymentProvider(project.latest_deployment.provider)})
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-4 font-mono tabular-nums text-right text-foreground">
                       {project.active_monitor_count}/{project.monitors.length}
-                    </td>
-                    <td className="px-4 py-4 text-muted-foreground">
-                      {project.is_public ? "Published" : "Private"}
                     </td>
                     <td className="px-4 py-4 font-mono tabular-nums text-right text-muted-foreground whitespace-nowrap">
                       <LocalTimestamp iso={project.last_checked_at} />

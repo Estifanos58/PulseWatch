@@ -1,5 +1,6 @@
 import { DashboardShell } from "@/components/layout/dashboard-shell";
 import { requireOwnerPage } from "@/server/auth/owner";
+import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { createSupabaseServiceClient } from "@/server/db/supabase-server";
 import { assertQueryOk } from "@/server/repositories/pulsewatch-repository";
 
@@ -12,18 +13,21 @@ export default async function DashboardLayout({
 }) {
   const owner = await requireOwnerPage();
 
-  const admin = createSupabaseServiceClient();
-  const { count, error } = await admin
-    .from("incidents")
-    .select("id", { count: "exact", head: true })
-    .eq("state", "open");
+  const openIncidentCount = await withSchemaSetupRedirect(async () => {
+    const admin = createSupabaseServiceClient();
+    const { count, error } = await admin
+      .from("incidents")
+      .select("id", { count: "exact", head: true })
+      .eq("state", "open");
 
-  assertQueryOk(error, "dashboard_layout:open_incident_count");
+    assertQueryOk(error, "dashboard_layout:open_incident_count");
+    return count ?? 0;
+  });
 
   return (
     <DashboardShell
       ownerEmail={owner.email}
-      openIncidentCount={count ?? 0}
+      openIncidentCount={openIncidentCount}
     >
       {children}
     </DashboardShell>

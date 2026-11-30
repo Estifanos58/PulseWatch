@@ -22,6 +22,7 @@ import {
   DatabaseOperationError,
   assertQueryOk,
   getDashboardSummary,
+  isMissingSchemaError,
 } from "@/server/repositories/pulsewatch-repository";
 
 function makeReadiness(overrides: Partial<EnvReadiness> = {}): EnvReadiness {
@@ -166,7 +167,7 @@ describe("Priority 6 — Database Error Propagation & Notification Update Error 
     const makeErrorChain = (err: { message: string } | null) => {
       const result = { data: null, count: null, error: err };
       const chain: Record<string, unknown> = {};
-      const methods = ["select", "order", "is", "eq", "lt", "limit"];
+      const methods = ["select", "order", "is", "eq", "lt", "gte", "in", "limit"];
       for (const m of methods) {
         chain[m] = () => chain;
       }
@@ -182,6 +183,35 @@ describe("Priority 6 — Database Error Propagation & Notification Update Error 
     });
 
     await expect(getDashboardSummary()).rejects.toThrow(DatabaseOperationError);
+  });
+
+  it("distinguishes missing Supabase tables (PGRST205 / 42P01) from real database outages", () => {
+    const schemaCacheErr = new DatabaseOperationError(
+      "dashboard:projects",
+      "Could not find the table 'public.projects' in the schema cache",
+      "PGRST205"
+    );
+    const pgMissingRelationErr = new DatabaseOperationError(
+      "dashboard_layout:open_incident_count",
+      'relation "public.incidents" does not exist',
+      "42P01"
+    );
+    const timeoutErr = new DatabaseOperationError(
+      "dashboard:projects",
+      "database connection timed out",
+      "08006"
+    );
+
+    expect(isMissingSchemaError(schemaCacheErr)).toBe(true);
+    expect(isMissingSchemaError(pgMissingRelationErr)).toBe(true);
+    expect(
+      isMissingSchemaError({
+        message: "Could not find the table 'public.projects' in the schema cache",
+      })
+    ).toBe(true);
+    expect(isMissingSchemaError(timeoutErr)).toBe(false);
+    expect(isMissingSchemaError(new Error("NEXT_REDIRECT"))).toBe(false);
+    expect(isMissingSchemaError(null)).toBe(false);
   });
 
   it("records updateErrors without crashing when notification_outbox .update() fails", async () => {
@@ -234,3 +264,4 @@ describe("Priority 6 — Database Error Propagation & Notification Update Error 
     expect(summary.updateErrors).toBe(1);
   });
 });
+

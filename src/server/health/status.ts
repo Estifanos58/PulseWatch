@@ -2,8 +2,9 @@ import "server-only";
 import { performance } from "perf_hooks";
 import { createSupabaseServiceClient } from "@/server/db/supabase-server";
 import { getEnvReadiness, type EnvReadiness } from "@/server/env";
+import { isMonitorStale } from "@/server/monitoring/state-machine";
 import { sanitizeErrorMessage } from "@/server/security/sanitize";
-import type { MonitoringRunRecord } from "@/types/database";
+import type { MonitorRecord, MonitoringRunRecord } from "@/types/database";
 import type { OperationalHealthSummary } from "@/types/domain";
 
 const SCHEDULER_STALE_MINUTES = 5;
@@ -45,6 +46,10 @@ export function evaluateSchedulerHealth(params: {
         r.finished_at !== null
     ) ?? null;
 
+  const recentErrorCount = cronRuns.filter(
+    (r) => r.status === "failed" || r.status === "partial"
+  ).length;
+
   const lastSuccessTs = lastSuccessful?.finished_at
     ? Date.parse(lastSuccessful.finished_at)
     : null;
@@ -52,6 +57,11 @@ export function evaluateSchedulerHealth(params: {
     lastSuccessTs !== null && !Number.isNaN(lastSuccessTs)
       ? Math.max(0, Number(((nowMs - lastSuccessTs) / 60_000).toFixed(1)))
       : null;
+
+  const missedIntervalsEstimate =
+    minutesSinceLastSuccess !== null && minutesSinceLastSuccess > 1.5
+      ? Math.max(0, Math.floor(minutesSinceLastSuccess - 1))
+      : 0;
 
   if (!params.readiness.schedulingEnabled) {
     return {
@@ -61,6 +71,8 @@ export function evaluateSchedulerHealth(params: {
       lastCompletedRunAt: lastCompleted?.finished_at ?? null,
       lastSuccessfulRunAt: lastSuccessful?.finished_at ?? null,
       minutesSinceLastSuccess,
+      missedIntervalsEstimate: 0,
+      recentErrorCount,
     };
   }
 
@@ -75,6 +87,8 @@ export function evaluateSchedulerHealth(params: {
       lastCompletedRunAt: null,
       lastSuccessfulRunAt: null,
       minutesSinceLastSuccess: null,
+      missedIntervalsEstimate: 0,
+      recentErrorCount: 0,
     };
   }
 
@@ -86,6 +100,8 @@ export function evaluateSchedulerHealth(params: {
       lastCompletedRunAt: null,
       lastSuccessfulRunAt: null,
       minutesSinceLastSuccess: null,
+      missedIntervalsEstimate: 0,
+      recentErrorCount: 0,
     };
   }
 
@@ -106,6 +122,8 @@ export function evaluateSchedulerHealth(params: {
     lastCompletedRunAt: lastCompleted?.finished_at ?? null,
     lastSuccessfulRunAt: lastSuccessful?.finished_at ?? null,
     minutesSinceLastSuccess,
+    missedIntervalsEstimate,
+    recentErrorCount,
   };
 }
 
@@ -155,17 +173,20 @@ export async function checkDatabaseConnectivity(): Promise<DatabaseConnectivityR
 }
 
 /**
- * Pure aggregator building the sanitized `OperationalHealthSummary` from
- * environment readiness + live database, scheduler, and outbox probes.
+ * Pure aggregator building the `OperationalHealthSummary` from
+ * environment readiness + live database, scheduler, monitor freshness,
+ * and notification outbox probes.
  */
 export function buildOperationalHealthSummary(params: {
   readiness: EnvReadiness;
   database: DatabaseConnectivityResult;
   scheduler: OperationalHealthSummary["scheduler"];
   notifications: OperationalHealthSummary["notifications"];
+  staleMonitorCount?: number;
   nowIso?: string;
 }): OperationalHealthSummary {
   const { readiness, database, scheduler, notifications } = params;
+  const staleMonitorCount = params.staleMonitorCount ?? 0;
 
   let overallStatus: OperationalHealthSummary["status"] = "healthy";
   if (!readiness.isReadyForDashboard) {
@@ -200,13 +221,17 @@ export function buildOperationalHealthSummary(params: {
     },
     database,
     scheduler,
+    monitors: {
+      staleCount: staleMonitorCount,
+    },
     notifications,
   };
 }
 
 /**
  * Collects live operational health across configuration, PostgreSQL connectivity,
- * scheduled monitoring execution history, and notification delivery pipeline.
+ * scheduled monitoring execution history, stale monitors, and notification delivery
+ * pipeline.
  */
 export async function getOperationalHealthSummary(): Promise<OperationalHealthSummary> {
   const readiness = getEnvReadiness();
@@ -252,6 +277,7 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
       stuckRes,
       lastFailedRes,
       settingsRes,
+      activeMonitorsRes,
     ] = await Promise.all([
       admin
         .from("monitoring_runs")
@@ -284,6 +310,11 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
         .select("last_test_email_at, last_test_email_status")
         .eq("id", "owner")
         .maybeSingle(),
+      admin
+        .from("monitors")
+        .select("last_checked_at, interval_seconds, is_active, projects!inner(archived_at)")
+        .eq("is_active", true)
+        .is("projects.archived_at", null),
     ]);
 
     const queryError =
@@ -292,7 +323,8 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
       failedRes.error ??
       stuckRes.error ??
       lastFailedRes.error ??
-      settingsRes.error;
+      settingsRes.error ??
+      activeMonitorsRes.error;
 
     if (queryError) {
       return buildOperationalHealthSummary({
@@ -317,6 +349,13 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
       nowMs,
     });
 
+    const activeMonitors = (activeMonitorsRes.data ?? []) as Array<
+      Pick<MonitorRecord, "last_checked_at" | "interval_seconds">
+    >;
+    const staleMonitorCount = activeMonitors.filter((m) =>
+      isMonitorStale(m.last_checked_at, m.interval_seconds, nowMs)
+    ).length;
+
     const notifications: OperationalHealthSummary["notifications"] = {
       emailProviderConfigured: readiness.resendConfigured,
       pendingCount: pendingRes.count ?? 0,
@@ -338,6 +377,7 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
       database,
       scheduler,
       notifications,
+      staleMonitorCount,
       nowIso,
     });
   } catch (err) {

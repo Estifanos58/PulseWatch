@@ -1,9 +1,23 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ChevronRight, Plus } from "lucide-react";
+import {
+  ChevronRight,
+  ExternalLink,
+  GitBranch,
+  GitCommitHorizontal,
+  Plus,
+  Rocket,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import { StatusIndicator } from "@/components/shared/status-indicator";
+import {
+  DeploymentStatusIndicator,
+  formatDeploymentEnvironment,
+  formatDeploymentProvider,
+} from "@/features/deployments/components/deployment-status-badge";
+import { IntegrationFormDialog } from "@/features/deployments/components/integration-form-dialog";
+import { MaintenanceSection } from "@/features/maintenance/components/maintenance-section";
 import { MonitorFormDialog } from "@/features/monitors/components/monitor-form-dialog";
 import { MonitorControls } from "@/features/monitors/components/monitor-row-controls";
 import { ProjectActionsBar } from "@/features/projects/components/project-actions-menu";
@@ -13,6 +27,7 @@ import {
   formatMonitorType,
   formatPercent,
 } from "@/lib/formatting";
+import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { getProjectDetailById } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
@@ -23,13 +38,23 @@ export default async function ProjectDetailPage({
   params: Promise<{ projectId: string }>;
 }) {
   const { projectId } = await params;
-  const detail = await getProjectDetailById(projectId);
+  const detail = await withSchemaSetupRedirect(() =>
+    getProjectDetailById(projectId)
+  );
 
   if (!detail) {
     notFound();
   }
 
-  const { project, recentChecks, incidents, metrics24hByMonitor } = detail;
+  const {
+    project,
+    recentChecks,
+    incidents,
+    metrics24hByMonitor,
+    deployments,
+    deploymentIntegrations,
+    maintenanceWindows,
+  } = detail;
 
   return (
     <div className="space-y-8">
@@ -56,9 +81,24 @@ export default async function ProjectDetailPage({
                 {project.name}
               </h1>
               <StatusIndicator status={project.aggregated_status} size="md" />
+              {(project.active_maintenance_count ?? 0) > 0 ? (
+                <span className="text-xs font-mono font-semibold text-amber-600 dark:text-amber-400">
+                  In Maintenance
+                </span>
+              ) : null}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <span className="font-mono text-foreground/90">{project.slug}</span>
+              <span aria-hidden="true">·</span>
+              <span className="capitalize">
+                {project.environment ?? "production"}
+              </span>
+              {project.category ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{project.category}</span>
+                </>
+              ) : null}
               <span aria-hidden="true">·</span>
               <span>
                 {project.is_public ? "Public Status Enabled" : "Private Only"}
@@ -78,6 +118,13 @@ export default async function ProjectDetailPage({
                 </>
               ) : null}
             </div>
+            {project.tags && project.tags.length > 0 ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-mono text-muted-foreground">
+                {project.tags.map((tag) => (
+                  <span key={tag}>#{tag}</span>
+                ))}
+              </div>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -180,6 +227,14 @@ export default async function ProjectDetailPage({
                             <span>
                               {monitor.is_public ? "Public" : "Private"}
                             </span>
+                            {monitor.in_maintenance ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-600 dark:text-amber-400 font-medium">
+                                  Maintenance active
+                                </span>
+                              </>
+                            ) : null}
                             {!monitor.is_active ? (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -219,6 +274,155 @@ export default async function ProjectDetailPage({
           </div>
         )}
       </section>
+
+      {/* Deployment History & Provider Integrations */}
+      <section className="console-panel rounded-xl overflow-hidden">
+        <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-foreground flex items-center gap-2">
+              <Rocket className="h-4 w-4 text-primary" aria-hidden="true" />
+              <span>Deployment History &amp; Provider Integrations</span>
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {deploymentIntegrations.length === 0
+                ? "Connect Vercel or Render projects to track deployments alongside availability."
+                : deploymentIntegrations
+                    .map(
+                      (i) =>
+                        `${formatDeploymentProvider(i.provider)}: ${i.display_label} (${i.provider_project_id})`
+                    )
+                    .join(" · ")}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <IntegrationFormDialog
+              projects={[
+                { id: project.id, name: project.name, slug: project.slug },
+              ]}
+              defaultProjectId={project.id}
+              trigger={
+                <Button type="button" variant="outline" size="sm">
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Connect Provider</span>
+                </Button>
+              }
+            />
+            <Link
+              href="/deployments"
+              className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
+            >
+              All Deployments
+            </Link>
+          </div>
+        </div>
+
+        {deployments.length === 0 ? (
+          <div className="p-6 text-xs text-muted-foreground">
+            No deployment events recorded for {project.name} yet. Connect your
+            Vercel frontend or Render backend service ID above and configure
+            signed webhooks on the Deployments page.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-border text-muted-foreground">
+                  <th className="px-5 py-2.5 font-medium">Service</th>
+                  <th className="px-4 py-2.5 font-medium">Status</th>
+                  <th className="px-4 py-2.5 font-medium">Env</th>
+                  <th className="px-4 py-2.5 font-medium">Branch &amp; Commit</th>
+                  <th className="px-4 py-2.5 font-medium text-right">Time</th>
+                  <th className="px-5 py-2.5 font-medium text-right">Links</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {deployments.slice(0, 12).map((dep) => (
+                  <tr
+                    key={dep.id}
+                    className="hover:bg-primary/[0.04] transition-colors"
+                  >
+                    <td className="px-5 py-3">
+                      <span className="font-medium text-foreground">
+                        {formatDeploymentProvider(dep.provider)}
+                      </span>
+                      {dep.integration_label ? (
+                        <span className="ml-1.5 text-muted-foreground">
+                          · {dep.integration_label}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3">
+                      <DeploymentStatusIndicator status={dep.status} />
+                    </td>
+                    <td className="px-4 py-3 text-muted-foreground capitalize">
+                      {formatDeploymentEnvironment(dep.environment)}
+                    </td>
+                    <td className="px-4 py-3 max-w-xs">
+                      <div className="flex items-center gap-2 font-mono text-[11px] text-foreground">
+                        {dep.branch ? (
+                          <span className="inline-flex items-center gap-1 truncate max-w-[120px]">
+                            <GitBranch className="h-3 w-3 text-muted-foreground" />
+                            {dep.branch}
+                          </span>
+                        ) : null}
+                        {dep.commit_sha ? (
+                          <span className="inline-flex items-center gap-1 text-muted-foreground">
+                            <GitCommitHorizontal className="h-3 w-3" />
+                            {dep.commit_sha.slice(0, 7)}
+                          </span>
+                        ) : null}
+                      </div>
+                      {dep.commit_message ? (
+                        <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                          {dep.commit_message}
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3 font-mono tabular-nums text-right text-muted-foreground whitespace-nowrap">
+                      <LocalTimestamp
+                        iso={dep.completed_at ?? dep.last_event_at}
+                      />
+                    </td>
+                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2.5">
+                        {dep.deployment_url ? (
+                          <a
+                            href={dep.deployment_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-primary hover:underline inline-flex items-center gap-1"
+                          >
+                            <span>App</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : null}
+                        {dep.inspector_url ? (
+                          <a
+                            href={dep.inspector_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
+                          >
+                            <span>Logs</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Scheduled Maintenance Windows */}
+      <MaintenanceSection
+        projectId={project.id}
+        monitors={project.monitors}
+        windows={maintenanceWindows}
+      />
 
       {/* Project Incidents & Recent Checks Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -263,6 +467,18 @@ export default async function ProjectDetailPage({
                     <span className="font-mono">{inc.reason_code}</span> ·{" "}
                     {inc.summary}
                   </p>
+                  {inc.correlatedDeployments &&
+                  inc.correlatedDeployments.length > 0 ? (
+                    <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400 font-mono">
+                      Near deploy:{" "}
+                      {formatDeploymentProvider(
+                        inc.correlatedDeployments[0].deployment.provider
+                      )}{" "}
+                      (
+                      {inc.correlatedDeployments[0].minutesBeforeIncident}m
+                      before onset)
+                    </p>
+                  ) : null}
                 </Link>
               ))}
             </div>

@@ -5,7 +5,9 @@ import Link from "next/link";
 import { motion } from "motion/react";
 import {
   AlertOctagon,
+  AlertTriangle,
   ArrowRight,
+  CalendarClock,
   Clock,
   Plus,
   Search,
@@ -14,13 +16,27 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   ConsoleStagger,
   ConsoleStaggerItem,
 } from "@/components/shared/console-motion";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import { StatusIndicator } from "@/components/shared/status-indicator";
+import {
+  DeploymentStatusIndicator,
+  formatDeploymentProvider,
+} from "@/features/deployments/components/deployment-status-badge";
 import { ProjectFormDialog } from "@/features/projects/components/project-form-dialog";
-import type { MonitorStatus } from "@/lib/constants/monitoring";
+import type {
+  MonitorStatus,
+  ProjectEnvironment,
+} from "@/lib/constants/monitoring";
 import {
   formatDurationMs,
   formatIncidentDuration,
@@ -34,6 +50,7 @@ interface OverviewWorkspaceProps {
 }
 
 type StatusFilter = "all" | MonitorStatus;
+type EnvironmentFilter = "all" | ProjectEnvironment;
 
 const FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "All" },
@@ -46,6 +63,7 @@ const FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
 export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
   const [searchQuery, setSearchQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>("all");
+  const [envFilter, setEnvFilter] = React.useState<EnvironmentFilter>("all");
 
   const filteredProjects = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -56,10 +74,18 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
       ) {
         return false;
       }
+      if (
+        envFilter !== "all" &&
+        (project.environment ?? "production") !== envFilter
+      ) {
+        return false;
+      }
       if (!q) return true;
       const matchesProject =
         project.name.toLowerCase().includes(q) ||
-        project.slug.toLowerCase().includes(q);
+        project.slug.toLowerCase().includes(q) ||
+        (project.category?.toLowerCase().includes(q) ?? false) ||
+        (project.tags?.some((t) => t.toLowerCase().includes(q)) ?? false);
       const matchesMonitor = project.monitors.some(
         (m) =>
           m.name.toLowerCase().includes(q) ||
@@ -67,7 +93,7 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
       );
       return matchesProject || matchesMonitor;
     });
-  }, [summary.projects, searchQuery, statusFilter]);
+  }, [summary.projects, searchQuery, statusFilter, envFilter]);
 
   const latestRunDurationMs =
     summary.latestRun?.started_at && summary.latestRun?.finished_at
@@ -89,7 +115,13 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
       : null;
 
   const hasActiveFilters =
-    searchQuery.trim().length > 0 || statusFilter !== "all";
+    searchQuery.trim().length > 0 ||
+    statusFilter !== "all" ||
+    envFilter !== "all";
+
+  const activeMaintenanceWindows = summary.activeMaintenanceWindows ?? [];
+  const staleMonitors = summary.staleMonitors ?? [];
+  const recentEngineErrors = summary.recentEngineErrors ?? [];
 
   return (
     <div className="space-y-8">
@@ -120,6 +152,14 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
                   </span>
                 </>
               ) : null}
+              {activeMaintenanceWindows.length > 0 ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-600 dark:text-amber-400 font-medium font-mono tabular-nums">
+                    {activeMaintenanceWindows.length} active maintenance
+                  </span>
+                </>
+              ) : null}
             </div>
           </div>
 
@@ -140,7 +180,7 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
         {totalCountedMonitors > 0 ? (
           <div className="space-y-2 border-t border-border pt-4">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>Live fleet status distribution</span>
+              <span>Live target availability distribution</span>
               <span className="font-mono tabular-nums text-foreground">
                 {operationalRatio}% operational ({summary.statusCounts.operational}/
                 {totalCountedMonitors})
@@ -246,6 +286,43 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
         </ConsoleStaggerItem>
       </ConsoleStagger>
 
+      {/* Active Maintenance Windows Banner */}
+      {activeMaintenanceWindows.length > 0 ? (
+        <section className="console-panel rounded-xl border-amber-500/35 overflow-hidden">
+          <div className="border-b border-border bg-card-elevated/40 px-5 py-3 flex items-center justify-between">
+            <h2 className="font-display text-xs font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-2 uppercase tracking-wider">
+              <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                Active Maintenance Windows ({activeMaintenanceWindows.length})
+              </span>
+            </h2>
+            <span className="text-[11px] text-muted-foreground">
+              Checks continue running · Outage emails suppressed
+            </span>
+          </div>
+          <div className="divide-y divide-border">
+            {activeMaintenanceWindows.map((mw) => (
+              <Link
+                key={mw.id}
+                href={`/projects/${mw.project_id}`}
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-5 py-3 text-xs hover:bg-primary/[0.04] transition-colors"
+              >
+                <div>
+                  <span className="font-semibold text-foreground">
+                    {mw.project_name}
+                  </span>
+                  <span className="mx-1.5 text-muted-foreground">·</span>
+                  <span className="text-foreground/90">{mw.title}</span>
+                </div>
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  Ends <LocalTimestamp iso={mw.ends_at} mode="full" />
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {/* Active Incidents Alert Panel */}
       {summary.openIncidents.length > 0 ? (
         <section
@@ -304,7 +381,7 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
 
       {/* Monitored Projects Ledger */}
       <section aria-labelledby="projects-heading" className="space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
             <h2
               id="projects-heading"
@@ -313,12 +390,12 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
               Monitored Projects
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Real-time status rollups and component telemetry
+              Real-time status rollups, latest releases, and component telemetry
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <div className="relative w-full sm:w-64">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="relative w-full sm:w-56">
               <Search
                 className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground"
                 aria-hidden="true"
@@ -326,9 +403,9 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter projects or endpoints..."
+                placeholder="Filter projects, tags, URLs..."
                 className="pl-9 pr-8 h-9 text-xs"
-                aria-label="Filter projects or endpoints"
+                aria-label="Filter projects, tags, or endpoints"
               />
               {searchQuery ? (
                 <button
@@ -342,6 +419,22 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
               ) : null}
             </div>
 
+            <Select
+              value={envFilter}
+              onValueChange={(v) => setEnvFilter(v as EnvironmentFilter)}
+            >
+              <SelectTrigger className="w-full sm:w-[130px] h-9 text-xs">
+                <SelectValue placeholder="Environment" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Envs</SelectItem>
+                <SelectItem value="production">Production</SelectItem>
+                <SelectItem value="staging">Staging</SelectItem>
+                <SelectItem value="development">Development</SelectItem>
+                <SelectItem value="other">Other</SelectItem>
+              </SelectContent>
+            </Select>
+
             <div
               className="inline-flex items-center gap-1 rounded-lg border border-border bg-card/85 p-1 overflow-x-auto"
               role="group"
@@ -354,7 +447,7 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
                     key={opt.value}
                     type="button"
                     onClick={() => setStatusFilter(opt.value)}
-                    className={`relative rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`relative rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? "text-primary-foreground"
                         : "text-muted-foreground hover:text-foreground"
@@ -404,7 +497,8 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
         ) : filteredProjects.length === 0 ? (
           <div className="console-panel rounded-xl p-10 text-center space-y-3">
             <p className="text-sm text-muted-foreground">
-              No projects match the active search or status filter.
+              No projects match the active search, environment, or status
+              filter.
             </p>
             {hasActiveFilters ? (
               <Button
@@ -414,6 +508,7 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
                 onClick={() => {
                   setSearchQuery("");
                   setStatusFilter("all");
+                  setEnvFilter("all");
                 }}
               >
                 Reset Filters
@@ -437,13 +532,38 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
                         {project.name}
                       </Link>
                       <StatusIndicator status={project.aggregated_status} />
+                      {(project.active_maintenance_count ?? 0) > 0 ? (
+                        <span className="font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          Maintenance
+                        </span>
+                      ) : null}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       <span className="font-mono">{project.slug}</span>
                       <span aria-hidden="true">·</span>
-                      <span>
-                        {project.is_public ? "Public API enabled" : "Private"}
+                      <span className="capitalize">
+                        {project.environment ?? "production"}
                       </span>
+                      {project.category ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{project.category}</span>
+                        </>
+                      ) : null}
+                      {project.latest_deployment ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1">
+                            <span>Latest deploy:</span>
+                            <DeploymentStatusIndicator
+                              status={project.latest_deployment.status}
+                            />
+                            <span>
+                              ({formatDeploymentProvider(project.latest_deployment.provider)})
+                            </span>
+                          </span>
+                        </>
+                      ) : null}
                       <span aria-hidden="true">·</span>
                       <span>
                         Last success:{" "}
@@ -506,6 +626,14 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
                                 <span className="font-mono truncate max-w-[260px]">
                                   {monitor.display_target}
                                 </span>
+                                {monitor.in_maintenance ? (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="text-amber-600 dark:text-amber-400">
+                                      Maintenance
+                                    </span>
+                                  </>
+                                ) : null}
                                 {!monitor.is_active ? (
                                   <>
                                     <span aria-hidden="true">·</span>
@@ -543,19 +671,29 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
         )}
       </section>
 
-      {/* Engine & Notification Pipeline Health */}
-      <section aria-labelledby="engine-health-heading" className="space-y-3">
-        <h2
-          id="engine-health-heading"
-          className="font-display text-sm font-semibold text-foreground flex items-center gap-2"
-        >
-          <Clock className="h-4 w-4 text-primary" aria-hidden="true" />
-          <span>Monitoring Pipeline Health</span>
-        </h2>
+      {/* Self-Monitoring: Engine, Scheduler & Email Delivery */}
+      <section aria-labelledby="engine-health-heading" className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2
+            id="engine-health-heading"
+            className="font-display text-sm font-semibold text-foreground flex items-center gap-2"
+          >
+            <Clock className="h-4 w-4 text-primary" aria-hidden="true" />
+            <span>Platform Self-Monitoring &amp; Pipeline Health</span>
+          </h2>
+          <Link
+            href="/settings"
+            className="text-xs font-medium text-muted-foreground hover:text-primary transition-colors"
+          >
+            Full Operational Diagnostics →
+          </Link>
+        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="console-panel rounded-xl p-4">
-            <p className="text-xs text-muted-foreground">Last Scheduler Run</p>
+            <p className="text-xs text-muted-foreground">
+              Monitoring Engine / Scheduler
+            </p>
             <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
               {summary.latestRun ? (
                 <LocalTimestamp iso={summary.latestRun.started_at} />
@@ -565,41 +703,37 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
             </p>
             <p className="mt-1 text-xs text-muted-foreground capitalize">
               {summary.latestRun
-                ? `Status: ${summary.latestRun.status}`
+                ? `Status: ${summary.latestRun.status}${latestRunDurationMs !== null ? ` (${formatDurationMs(latestRunDurationMs)})` : ""}`
                 : "Configure pg_cron to start"}
             </p>
           </div>
 
           <div className="console-panel rounded-xl p-4">
-            <p className="text-xs text-muted-foreground">Last Successful Run</p>
-            <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
-              {summary.lastSuccessfulRun ? (
-                <LocalTimestamp iso={summary.lastSuccessfulRun.started_at} />
-              ) : (
-                "None recorded"
-              )}
+            <p className="text-xs text-muted-foreground">
+              Monitor Freshness Watchdog
+            </p>
+            <p
+              className={`mt-1.5 font-mono text-sm font-semibold tabular-nums ${
+                summary.staleMonitorCount > 0
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-emerald-600 dark:text-emerald-400"
+              }`}
+            >
+              {summary.staleMonitorCount > 0
+                ? `${summary.staleMonitorCount} stale monitor(s)`
+                : "All active monitors fresh"}
             </p>
             <p className="mt-1 text-xs text-muted-foreground font-mono tabular-nums">
               {summary.lastSuccessfulRun
-                ? `${summary.lastSuccessfulRun.monitors_processed}/${summary.lastSuccessfulRun.monitors_due} processed`
-                : "—"}
+                ? `Last OK: ${summary.lastSuccessfulRun.monitors_processed}/${summary.lastSuccessfulRun.monitors_due} processed`
+                : "Threshold: > 3x interval"}
             </p>
           </div>
 
           <div className="console-panel rounded-xl p-4">
-            <p className="text-xs text-muted-foreground">Last Run Duration</p>
-            <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
-              {latestRunDurationMs !== null
-                ? formatDurationMs(latestRunDurationMs)
-                : "—"}
+            <p className="text-xs text-muted-foreground">
+              Email Delivery Pipeline
             </p>
-            <p className="mt-1 text-xs text-muted-foreground truncate">
-              {summary.latestRun?.error_summary ?? "Within 45s execution budget"}
-            </p>
-          </div>
-
-          <div className="console-panel rounded-xl p-4">
-            <p className="text-xs text-muted-foreground">Email Outbox Queue</p>
             <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
               {summary.pendingNotificationCount} pending ·{" "}
               <span
@@ -623,10 +757,68 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
             <p className="mt-1 text-xs text-muted-foreground">
               {summary.stuckNotificationCount > 0
                 ? "Stuck sending items detected (>2m)"
-                : "Transactional Resend delivery"}
+                : "Transactional Resend outbox"}
             </p>
           </div>
         </div>
+
+        {/* Actionable Pipeline Alerts (Stale Monitors or Engine Errors) */}
+        {staleMonitors.length > 0 || recentEngineErrors.length > 0 ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {staleMonitors.length > 0 ? (
+              <div className="console-panel rounded-xl border-amber-500/35 p-4 space-y-2">
+                <p className="text-xs font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Stale Monitors ({staleMonitors.length})</span>
+                </p>
+                <div className="space-y-1.5">
+                  {staleMonitors.slice(0, 5).map((m) => (
+                    <Link
+                      key={m.id}
+                      href={`/projects/${m.project_id}/monitors/${m.id}`}
+                      className="flex items-center justify-between text-xs hover:text-primary"
+                    >
+                      <span className="truncate">
+                        {m.project_name} / {m.name}
+                      </span>
+                      <span className="font-mono text-[11px] text-muted-foreground shrink-0 ml-2">
+                        Last: <LocalTimestamp iso={m.last_checked_at} />
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {recentEngineErrors.length > 0 ? (
+              <div className="console-panel rounded-xl border-rose-500/35 p-4 space-y-2">
+                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Recent Monitoring Engine Errors</span>
+                </p>
+                <div className="space-y-1.5">
+                  {recentEngineErrors.slice(0, 4).map((run) => (
+                    <div
+                      key={run.id}
+                      className="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="truncate text-muted-foreground">
+                        <span className="font-mono text-foreground capitalize">
+                          {run.status}
+                        </span>
+                        {run.error_summary ? ` · ${run.error_summary}` : ""}
+                      </span>
+                      <LocalTimestamp
+                        iso={run.started_at}
+                        className="font-mono text-[11px] text-muted-foreground shrink-0"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </section>
     </div>
   );

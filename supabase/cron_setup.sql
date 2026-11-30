@@ -4,8 +4,11 @@
 -- NEVER COMMIT REAL SECRETS TO THIS FILE.
 -- Run each section manually in the Supabase SQL Editor for your target
 -- environment AFTER:
---   1. Applying migrations 0001, 0002, and 0003 in order.
+--   1. Applying migrations 0001, 0002, 0003, and 0004 in order.
 --   2. Deploying PulseWatch with APP_BASE_URL and MONITOR_CRON_SECRET configured.
+--
+-- All blocks below are idempotent and use distinct PostgreSQL dollar-quote
+-- delimiters ($do$ / $fn$ / $cmd$) to prevent nested dollar-quoting syntax errors.
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
@@ -31,37 +34,60 @@ on conflict (id) do update
 -- Replace placeholder values before running. Safe to re-run when rotating.
 -- -----------------------------------------------------------------------------
 /*
-do $$
+do $do$
 declare
   v_url_id uuid;
   v_secret_id uuid;
 begin
-  select id into v_url_id from vault.secrets where name = 'pulsewatch_app_base_url' limit 1;
+  select id into v_url_id
+  from vault.secrets
+  where name = 'pulsewatch_app_base_url'
+  limit 1;
+
   if v_url_id is null then
-    perform vault.create_secret('https://your-pulsewatch-domain.vercel.app', 'pulsewatch_app_base_url');
+    perform vault.create_secret(
+      'https://your-pulsewatch-domain.vercel.app',
+      'pulsewatch_app_base_url'
+    );
   else
-    perform vault.update_secret(v_url_id, 'https://your-pulsewatch-domain.vercel.app', 'pulsewatch_app_base_url');
+    perform vault.update_secret(
+      v_url_id,
+      'https://your-pulsewatch-domain.vercel.app',
+      'pulsewatch_app_base_url'
+    );
   end if;
 
-  select id into v_secret_id from vault.secrets where name = 'pulsewatch_monitor_cron_secret' limit 1;
+  select id into v_secret_id
+  from vault.secrets
+  where name = 'pulsewatch_monitor_cron_secret'
+  limit 1;
+
   if v_secret_id is null then
-    perform vault.create_secret('REPLACE_WITH_HIGH_ENTROPY_MONITOR_CRON_SECRET', 'pulsewatch_monitor_cron_secret');
+    perform vault.create_secret(
+      'REPLACE_WITH_HIGH_ENTROPY_MONITOR_CRON_SECRET',
+      'pulsewatch_monitor_cron_secret'
+    );
   else
-    perform vault.update_secret(v_secret_id, 'REPLACE_WITH_HIGH_ENTROPY_MONITOR_CRON_SECRET', 'pulsewatch_monitor_cron_secret');
+    perform vault.update_secret(
+      v_secret_id,
+      'REPLACE_WITH_HIGH_ENTROPY_MONITOR_CRON_SECRET',
+      'pulsewatch_monitor_cron_secret'
+    );
   end if;
 end;
-$$;
+$do$;
 */
 
 -- -----------------------------------------------------------------------------
 -- STEP 4: Create / Update the Scheduler Trigger Function (idempotent)
+-- Invokes POST /api/internal/monitor/run with Bearer token from Vault.
 -- -----------------------------------------------------------------------------
 create or replace function public.trigger_pulsewatch_monitor_run()
 returns bigint
 language plpgsql
 security definer
 set search_path = public, extensions, vault
-as $$
+as $fn$
 declare
   v_base_url text;
   v_cron_secret text;
@@ -94,60 +120,70 @@ begin
 
   return v_request_id;
 end;
-$$;
+$fn$;
 
 revoke all on function public.trigger_pulsewatch_monitor_run() from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- STEP 5: Schedule One-Minute Monitoring Job (idempotent re-schedule)
+-- Removes any existing job(s) with the same name before scheduling so re-running
+-- never creates duplicate pg_cron jobs.
 -- Uncomment and execute after Steps 2, 3, and 4 succeed.
 -- -----------------------------------------------------------------------------
 /*
-do $$
+do $do$
 declare
   v_job_id bigint;
 begin
-  select jobid into v_job_id from cron.job where jobname = 'pulsewatch-monitor-every-minute';
-  if v_job_id is not null then
+  for v_job_id in
+    select jobid
+    from cron.job
+    where jobname = 'pulsewatch-monitor-every-minute'
+  loop
     perform cron.unschedule(v_job_id);
-  end if;
+  end loop;
 
   perform cron.schedule(
     'pulsewatch-monitor-every-minute',
     '* * * * *',
-    $$select public.trigger_pulsewatch_monitor_run();$$
+    $cmd$select public.trigger_pulsewatch_monitor_run();$cmd$
   );
 end;
-$$;
+$do$;
 */
 
 -- -----------------------------------------------------------------------------
 -- OPTIONAL STEP 6: Daily 30-Day Check Retention Cleanup (03:15 UTC)
+-- Preserves incidents, deployments, and notification history while pruning raw
+-- monitor_checks older than 30 days. Safe to re-run without creating duplicates.
 -- -----------------------------------------------------------------------------
 /*
-do $$
+do $do$
 declare
   v_job_id bigint;
 begin
-  select jobid into v_job_id from cron.job where jobname = 'pulsewatch-prune-old-checks';
-  if v_job_id is not null then
+  for v_job_id in
+    select jobid
+    from cron.job
+    where jobname = 'pulsewatch-prune-old-checks'
+  loop
     perform cron.unschedule(v_job_id);
-  end if;
+  end loop;
 
   perform cron.schedule(
     'pulsewatch-prune-old-checks',
     '15 3 * * *',
-    $$delete from public.monitor_checks where completed_at < now() - interval '30 days';$$
+    $cmd$delete from public.monitor_checks where completed_at < now() - interval '30 days';$cmd$
   );
 end;
-$$;
+$do$;
 */
 
 -- =============================================================================
 -- VERIFICATION QUERIES (run after scheduling to confirm live execution)
 -- =============================================================================
 
--- 1. Verify active pg_cron job definitions and schedules:
+-- 1. Verify active pg_cron job definitions and schedules (expect 1 row per jobname):
 -- select jobid, jobname, schedule, active, command
 -- from cron.job
 -- where jobname like 'pulsewatch-%'

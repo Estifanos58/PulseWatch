@@ -598,6 +598,8 @@ export async function runManualMonitorCheck(monitorId: string): Promise<{
     throw new Error(`Failed to record manual run: ${insertRunError.message}`);
   }
 
+  let skippedDueToActiveLease = false;
+
   try {
     const result = await executeAndPersistMonitorCheck({
       monitor,
@@ -608,6 +610,7 @@ export async function runManualMonitorCheck(monitorId: string): Promise<{
     });
 
     if (result.skippedDueToLease || !result.check) {
+      skippedDueToActiveLease = true;
       await admin
         .from("monitoring_runs")
         .update({
@@ -660,20 +663,22 @@ export async function runManualMonitorCheck(monitorId: string): Promise<{
       incidentAction: result.incidentAction,
     };
   } catch (err) {
-    const { error: failError } = await admin
-      .from("monitoring_runs")
-      .update({
-        finished_at: new Date().toISOString(),
-        status: "failed",
-        error_summary: sanitizeErrorMessage(err),
-      })
-      .eq("id", runId);
+    if (!skippedDueToActiveLease) {
+      const { error: failError } = await admin
+        .from("monitoring_runs")
+        .update({
+          finished_at: new Date().toISOString(),
+          status: "failed",
+          error_summary: sanitizeErrorMessage(err),
+        })
+        .eq("id", runId);
 
-    if (failError) {
-      logStructured("warn", "manual_run_fail_update_failed", {
-        runId,
-        error: failError.message,
-      });
+      if (failError) {
+        logStructured("warn", "manual_run_fail_update_failed", {
+          runId,
+          error: failError.message,
+        });
+      }
     }
     throw err;
   }

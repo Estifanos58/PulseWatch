@@ -10,6 +10,7 @@ import {
   FolderKanban,
   Menu,
   Radar,
+  Rocket,
   Settings,
   X,
 } from "lucide-react";
@@ -26,6 +27,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Overview", icon: Activity },
   { href: "/projects", label: "Projects", icon: FolderKanban },
+  { href: "/deployments", label: "Deployments", icon: Rocket },
   { href: "/incidents", label: "Incidents", icon: AlertOctagon },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
@@ -39,6 +41,7 @@ interface DashboardShellProps {
 function resolveSectionLabel(pathname: string): string {
   if (pathname === "/dashboard") return "Operations Overview";
   if (pathname.startsWith("/projects")) return "Projects & Monitors";
+  if (pathname.startsWith("/deployments")) return "Deployment Intelligence";
   if (pathname.startsWith("/incidents")) return "Incident Response";
   if (pathname.startsWith("/settings")) return "Settings & Operations";
   return "PulseWatch";

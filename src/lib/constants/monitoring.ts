@@ -34,6 +34,9 @@ export type IncidentState = (typeof INCIDENT_STATES)[number];
 export const NOTIFICATION_EVENT_TYPES = [
   "incident_opened",
   "incident_resolved",
+  "deployment_failed",
+  "deployment_succeeded",
+  "deployment_canceled",
 ] as const;
 
 export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
@@ -57,6 +60,46 @@ export const MONITORING_RUN_STATUSES = [
 
 export type MonitoringRunStatus = (typeof MONITORING_RUN_STATUSES)[number];
 
+export const DEPLOYMENT_PROVIDERS = ["vercel", "render"] as const;
+export type DeploymentProvider = (typeof DEPLOYMENT_PROVIDERS)[number];
+
+export const DEPLOYMENT_ENVIRONMENTS = [
+  "production",
+  "staging",
+  "preview",
+] as const;
+export type DeploymentEnvironment = (typeof DEPLOYMENT_ENVIRONMENTS)[number];
+
+export const DEPLOYMENT_STATUSES = [
+  "queued",
+  "building",
+  "ready",
+  "error",
+  "canceled",
+] as const;
+export type DeploymentStatus = (typeof DEPLOYMENT_STATUSES)[number];
+
+export const WEBHOOK_PROCESSING_STATUSES = [
+  "processed",
+  "ignored",
+  "duplicate",
+  "rejected",
+  "failed",
+] as const;
+export type WebhookProcessingStatus =
+  (typeof WEBHOOK_PROCESSING_STATUSES)[number];
+
+export const PROJECT_ENVIRONMENTS = [
+  "production",
+  "staging",
+  "development",
+  "other",
+] as const;
+export type ProjectEnvironment = (typeof PROJECT_ENVIRONMENTS)[number];
+
+export const MAINTENANCE_SCOPES = ["project", "monitors"] as const;
+export type MaintenanceScope = (typeof MAINTENANCE_SCOPES)[number];
+
 export const MONITORING_DEFAULTS = {
   INTERVAL_SECONDS: 60,
   MIN_INTERVAL_SECONDS: 60,
@@ -74,6 +117,7 @@ export const MONITORING_DEFAULTS = {
   STALE_MULTIPLIER: 3,
   MAX_REDIRECT_HOPS: 3,
   MAX_RESPONSE_BODY_BYTES: 65_536, // 64 KiB cap for plain-text body assertion
+  DEPLOYMENT_CORRELATION_WINDOW_MINUTES: 60,
   BATCH_LIMIT: 25,
   CONCURRENCY_LIMIT: 10,
   RUN_BUDGET_MS: 45_000,

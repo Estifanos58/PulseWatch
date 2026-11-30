@@ -32,6 +32,15 @@ export function SettingsForm({
   const [notifyResolved, setNotifyResolved] = React.useState(
     settings.notify_on_incident_resolved
   );
+  const [notifyDeployFailed, setNotifyDeployFailed] = React.useState(
+    settings.notify_on_deployment_failed ?? true
+  );
+  const [notifyDeploySucceeded, setNotifyDeploySucceeded] = React.useState(
+    settings.notify_on_deployment_succeeded ?? false
+  );
+  const [notifyDeployCanceled, setNotifyDeployCanceled] = React.useState(
+    settings.notify_on_deployment_canceled ?? false
+  );
   const [saving, setSaving] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -45,6 +54,9 @@ export function SettingsForm({
       alert_email: alertEmail,
       notify_on_incident_open: notifyOpen,
       notify_on_incident_resolved: notifyResolved,
+      notify_on_deployment_failed: notifyDeployFailed,
+      notify_on_deployment_succeeded: notifyDeploySucceeded,
+      notify_on_deployment_canceled: notifyDeployCanceled,
     });
 
     setSaving(false);
@@ -90,8 +102,8 @@ export function SettingsForm({
             Email Alert Preferences
           </h2>
           <p className="text-xs text-muted-foreground mt-1">
-            PulseWatch sends one alert when an outage is confirmed and one when
-            recovery is confirmed.
+            PulseWatch delivers transactional alerts via Resend with durable
+            outbox retries and idempotency keys.
           </p>
         </div>
 
@@ -99,8 +111,8 @@ export function SettingsForm({
           <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
             Resend credentials (<code className="font-mono">RESEND_API_KEY</code>{" "}
             and <code className="font-mono">ALERT_FROM_EMAIL</code>) are not
-            configured on the server. Incidents will still be recorded and
-            queued in the outbox, and real email delivery will activate once
+            configured on the server. Incidents and deployment events will still
+            be queued in the outbox, and live email delivery will activate once
             those variables are set.
           </div>
         ) : null}
@@ -126,39 +138,107 @@ export function SettingsForm({
           />
         </div>
 
-        <div className="space-y-3 max-w-xl">
-          <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
-            <div className="pr-4">
-              <Label htmlFor="notify-open" className="text-sm font-medium">
-                Confirmed Outage Alerts
-              </Label>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Email when consecutive failures reach a monitor&apos;s down
-                threshold.
-              </p>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="space-y-3">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Availability Incidents
+            </p>
+            <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
+              <div className="pr-4">
+                <Label htmlFor="notify-open" className="text-sm font-medium">
+                  Confirmed Outage Alerts
+                </Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Email when consecutive failures reach a monitor&apos;s down
+                  threshold (suppressed during maintenance windows).
+                </p>
+              </div>
+              <Switch
+                id="notify-open"
+                checked={notifyOpen}
+                onCheckedChange={setNotifyOpen}
+              />
             </div>
-            <Switch
-              id="notify-open"
-              checked={notifyOpen}
-              onCheckedChange={setNotifyOpen}
-            />
+
+            <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
+              <div className="pr-4">
+                <Label htmlFor="notify-resolved" className="text-sm font-medium">
+                  Confirmed Recovery Alerts
+                </Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Email once consecutive successes confirm an open incident has
+                  recovered.
+                </p>
+              </div>
+              <Switch
+                id="notify-resolved"
+                checked={notifyResolved}
+                onCheckedChange={setNotifyResolved}
+              />
+            </div>
           </div>
 
-          <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
-            <div className="pr-4">
-              <Label htmlFor="notify-resolved" className="text-sm font-medium">
-                Confirmed Recovery Alerts
-              </Label>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Email once consecutive successes confirm an open incident has
-                recovered.
-              </p>
+          <div className="space-y-3">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Production Deployment Alerts
+            </p>
+            <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
+              <div className="pr-4">
+                <Label
+                  htmlFor="notify-deploy-failed"
+                  className="text-sm font-medium"
+                >
+                  Failed Production Deployments
+                </Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Recommended — alert when a Vercel or Render production release
+                  fails.
+                </p>
+              </div>
+              <Switch
+                id="notify-deploy-failed"
+                checked={notifyDeployFailed}
+                onCheckedChange={setNotifyDeployFailed}
+              />
             </div>
-            <Switch
-              id="notify-resolved"
-              checked={notifyResolved}
-              onCheckedChange={setNotifyResolved}
-            />
+
+            <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
+              <div className="pr-4">
+                <Label
+                  htmlFor="notify-deploy-succeeded"
+                  className="text-sm font-medium"
+                >
+                  Successful Production Deployments
+                </Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Optional — notify whenever a production deployment goes live.
+                </p>
+              </div>
+              <Switch
+                id="notify-deploy-succeeded"
+                checked={notifyDeploySucceeded}
+                onCheckedChange={setNotifyDeploySucceeded}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-4 py-3.5 transition-colors hover:border-primary/30">
+              <div className="pr-4">
+                <Label
+                  htmlFor="notify-deploy-canceled"
+                  className="text-sm font-medium"
+                >
+                  Canceled Production Deployments
+                </Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Optional — alert if a production build or release is canceled.
+                </p>
+              </div>
+              <Switch
+                id="notify-deploy-canceled"
+                checked={notifyDeployCanceled}
+                onCheckedChange={setNotifyDeployCanceled}
+              />
+            </div>
           </div>
         </div>
 

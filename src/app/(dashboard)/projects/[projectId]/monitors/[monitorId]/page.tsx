@@ -9,6 +9,7 @@ import {
   formatIncidentDuration,
   formatMonitorType,
 } from "@/lib/formatting";
+import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { getMonitorDetailById } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +20,9 @@ export default async function MonitorDetailPage({
   params: Promise<{ projectId: string; monitorId: string }>;
 }) {
   const { projectId, monitorId } = await params;
-  const detail = await getMonitorDetailById(monitorId);
+  const detail = await withSchemaSetupRedirect(() =>
+    getMonitorDetailById(monitorId)
+  );
 
   if (!detail || detail.project.id !== projectId) {
     notFound();

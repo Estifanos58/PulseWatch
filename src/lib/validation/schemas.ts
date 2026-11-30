@@ -1,8 +1,12 @@
 import { z } from "zod";
 import {
+  DEPLOYMENT_ENVIRONMENTS,
+  DEPLOYMENT_PROVIDERS,
   HTTP_METHODS,
+  MAINTENANCE_SCOPES,
   MONITORING_DEFAULTS,
   MONITOR_TYPES,
+  PROJECT_ENVIRONMENTS,
 } from "@/lib/constants/monitoring";
 
 export const slugSchema = z
@@ -15,6 +19,20 @@ export const slugSchema = z
     /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
     "Use lowercase letters, numbers, and hyphens only"
   );
+
+export const projectTagsSchema = z
+  .union([z.array(z.string()), z.string(), z.undefined(), z.null()])
+  .transform((value): string[] => {
+    const rawList = Array.isArray(value)
+      ? value
+      : typeof value === "string"
+        ? value.split(",")
+        : [];
+    const normalized = rawList
+      .map((tag) => tag.trim().toLowerCase())
+      .filter((tag) => tag.length > 0 && tag.length <= 32);
+    return Array.from(new Set(normalized)).slice(0, 10);
+  });
 
 export const projectInputSchema = z.object({
   name: z
@@ -29,6 +47,15 @@ export const projectInputSchema = z.object({
     .max(500, "Description must be 500 characters or fewer")
     .optional()
     .transform((v) => (v && v.length > 0 ? v : null)),
+  environment: z.enum(PROJECT_ENVIRONMENTS).default("production"),
+  category: z
+    .string()
+    .trim()
+    .max(60, "Category must be 60 characters or fewer")
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
+  tags: projectTagsSchema.default([]),
   is_public: z.boolean().default(false),
   sort_order: z.coerce.number().int().min(0).max(9999).default(0),
 });
@@ -141,10 +168,82 @@ export const monitorInputSchema = z
 
 export type MonitorInput = z.infer<typeof monitorInputSchema>;
 
+export const deploymentIntegrationInputSchema = z.object({
+  project_id: z.string().uuid("Select a valid project"),
+  provider: z.enum(DEPLOYMENT_PROVIDERS),
+  provider_project_id: z
+    .string()
+    .trim()
+    .min(2, "Provider project/service ID is required")
+    .max(160, "Provider project/service ID is too long"),
+  provider_project_name: z
+    .string()
+    .trim()
+    .max(160, "Provider project name must be 160 characters or fewer")
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
+  display_label: z
+    .string()
+    .trim()
+    .min(1, "Display label is required (e.g. Web Frontend, Core API)")
+    .max(120, "Display label must be 120 characters or fewer"),
+  default_environment: z.enum(DEPLOYMENT_ENVIRONMENTS).default("production"),
+  is_active: z.boolean().default(true),
+});
+
+export type DeploymentIntegrationInput = z.infer<
+  typeof deploymentIntegrationInputSchema
+>;
+
+export const maintenanceWindowInputSchema = z
+  .object({
+    project_id: z.string().uuid("Invalid project ID"),
+    title: z
+      .string()
+      .trim()
+      .min(2, "Maintenance title is required")
+      .max(140, "Maintenance title must be 140 characters or fewer"),
+    notes: z
+      .string()
+      .trim()
+      .max(500, "Notes must be 500 characters or fewer")
+      .optional()
+      .nullable()
+      .transform((v) => (v && v.length > 0 ? v : null)),
+    scope: z.enum(MAINTENANCE_SCOPES).default("project"),
+    monitor_ids: z.array(z.string().uuid()).default([]),
+    starts_at: z.string().datetime({ offset: true, message: "Valid start timestamp required" }),
+    ends_at: z.string().datetime({ offset: true, message: "Valid end timestamp required" }),
+    timezone: z.string().trim().min(1).max(80).default("UTC"),
+    suppress_notifications: z.boolean().default(true),
+  })
+  .refine(
+    (data) => Date.parse(data.ends_at) > Date.parse(data.starts_at),
+    {
+      path: ["ends_at"],
+      message: "End time must be after start time",
+    }
+  )
+  .refine(
+    (data) => data.scope === "project" || data.monitor_ids.length > 0,
+    {
+      path: ["monitor_ids"],
+      message: "Select at least one monitor when using monitor-specific scope",
+    }
+  );
+
+export type MaintenanceWindowInput = z.infer<
+  typeof maintenanceWindowInputSchema
+>;
+
 export const notificationSettingsSchema = z.object({
   alert_email: z.string().trim().email("Enter a valid alert email address"),
   notify_on_incident_open: z.boolean(),
   notify_on_incident_resolved: z.boolean(),
+  notify_on_deployment_failed: z.boolean().default(true),
+  notify_on_deployment_succeeded: z.boolean().default(false),
+  notify_on_deployment_canceled: z.boolean().default(false),
 });
 
 export type NotificationSettingsInput = z.infer<

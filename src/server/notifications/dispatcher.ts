@@ -4,8 +4,10 @@ import { getAppBaseUrl } from "@/server/env";
 import { createSupabaseServiceClient } from "@/server/db/supabase-server";
 import {
   computeRetryBackoffMs,
+  renderDeploymentNotificationEmail,
   renderIncidentOpenedEmail,
   renderIncidentResolvedEmail,
+  type DeploymentEmailPayload,
   type IncidentEmailPayload,
 } from "@/server/notifications/outbox";
 import {
@@ -63,8 +65,47 @@ function buildEmailFromOutboxItem(
   appBaseUrl: string
 ) {
   const payload = item.payload ?? {};
+
+  if (
+    item.event_type === "deployment_failed" ||
+    item.event_type === "deployment_succeeded" ||
+    item.event_type === "deployment_canceled"
+  ) {
+    const deployData: DeploymentEmailPayload = {
+      deploymentId: item.deployment_id ?? item.id,
+      projectId: String(payload.project_id ?? ""),
+      projectName: String(payload.project_name ?? "Monitored Project"),
+      integrationLabel: String(payload.integration_label ?? "Deployment"),
+      provider: String(payload.provider ?? "vercel"),
+      environment: String(payload.environment ?? "production"),
+      status: String(payload.status ?? "error"),
+      externalDeploymentId: String(
+        payload.external_deployment_id ?? item.deployment_id ?? "unknown"
+      ),
+      branch: typeof payload.branch === "string" ? payload.branch : null,
+      commitSha:
+        typeof payload.commit_sha === "string" ? payload.commit_sha : null,
+      commitMessage:
+        typeof payload.commit_message === "string"
+          ? payload.commit_message
+          : null,
+      deploymentUrl:
+        typeof payload.deployment_url === "string"
+          ? payload.deployment_url
+          : null,
+      inspectorUrl:
+        typeof payload.inspector_url === "string"
+          ? payload.inspector_url
+          : null,
+      eventTimestamp: String(payload.event_timestamp ?? item.created_at),
+      appBaseUrl,
+    };
+
+    return renderDeploymentNotificationEmail(item.event_type, deployData);
+  }
+
   const emailData: IncidentEmailPayload = {
-    incidentId: item.incident_id,
+    incidentId: item.incident_id ?? item.id,
     projectName: String(payload.project_name ?? "Monitored Project"),
     monitorName: String(payload.monitor_name ?? "Service Component"),
     monitorType: String(payload.monitor_type ?? "custom"),

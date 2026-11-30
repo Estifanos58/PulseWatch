@@ -189,3 +189,110 @@ export function renderTestEmail(params: {
 
   return { subject, html, text };
 }
+
+export interface DeploymentEmailPayload {
+  deploymentId: string;
+  projectId: string;
+  projectName: string;
+  integrationLabel: string;
+  provider: string;
+  environment: string;
+  status: string;
+  externalDeploymentId: string;
+  branch?: string | null;
+  commitSha?: string | null;
+  commitMessage?: string | null;
+  deploymentUrl?: string | null;
+  inspectorUrl?: string | null;
+  eventTimestamp: string;
+  appBaseUrl: string;
+}
+
+export function renderDeploymentNotificationEmail(
+  eventType: "deployment_failed" | "deployment_succeeded" | "deployment_canceled",
+  data: DeploymentEmailPayload
+): RenderedEmail {
+  const baseUrl = data.appBaseUrl.replace(/\/+$/, "");
+  const deploymentsUrl = `${baseUrl}/deployments`;
+  const projectUrl = `${baseUrl}/projects/${data.projectId}`;
+  const providerLabel = data.provider === "vercel" ? "Vercel" : "Render";
+  const shortSha = data.commitSha ? data.commitSha.slice(0, 8) : null;
+
+  const isFailed = eventType === "deployment_failed";
+  const isCanceled = eventType === "deployment_canceled";
+
+  const statusTag = isFailed
+    ? "DEPLOY FAILED"
+    : isCanceled
+      ? "DEPLOY CANCELED"
+      : "DEPLOY LIVE";
+
+  const headerBg = isFailed ? "#450A0A" : isCanceled ? "#422006" : "#052E16";
+  const headerAccent = isFailed
+    ? "#FCA5A5"
+    : isCanceled
+      ? "#FDE047"
+      : "#86EFAC";
+  const headerKicker = isFailed
+    ? "Deployment Failed"
+    : isCanceled
+      ? "Deployment Canceled"
+      : "Deployment Ready";
+
+  const subject = `[PulseWatch ${statusTag}] ${data.projectName} (${providerLabel} · ${data.environment})`;
+
+  const textLines = [
+    `PulseWatch ${headerKicker}`,
+    ``,
+    `Project: ${data.projectName}`,
+    `Integration: ${data.integrationLabel} (${providerLabel})`,
+    `Environment: ${data.environment}`,
+    `Status: ${data.status.toUpperCase()}`,
+    `Deployment ID: ${data.externalDeploymentId}`,
+    data.branch ? `Branch: ${data.branch}` : null,
+    shortSha ? `Commit: ${shortSha}` : null,
+    data.commitMessage ? `Message: ${data.commitMessage}` : null,
+    `Timestamp (UTC): ${formatUtcTimestamp(data.eventTimestamp)}`,
+    data.deploymentUrl ? `Deployment URL: ${data.deploymentUrl}` : null,
+    data.inspectorUrl ? `Provider Logs: ${data.inspectorUrl}` : null,
+    ``,
+    `Project Overview: ${projectUrl}`,
+    `All Deployments: ${deploymentsUrl}`,
+  ].filter((line): line is string => line !== null);
+
+  const html = `
+  <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#0F172A; color:#F8FAFC; padding:32px;">
+    <div style="max-width:580px; margin:0 auto; background:#1E293B; border:1px solid #334155; border-radius:10px; overflow:hidden;">
+      <div style="padding:20px 24px; border-bottom:1px solid #334155; background:${headerBg};">
+        <p style="margin:0; font-size:12px; letter-spacing:0.06em; text-transform:uppercase; color:${headerAccent}; font-weight:600;">${escapeHtml(headerKicker)}</p>
+        <h1 style="margin:6px 0 0; font-size:20px; color:#FFFFFF;">${escapeHtml(data.projectName)} — ${escapeHtml(data.integrationLabel)}</h1>
+      </div>
+      <div style="padding:24px; font-size:14px; line-height:1.6; color:#E2E8F0;">
+        <table style="width:100%; border-collapse:collapse;">
+          <tr><td style="padding:6px 0; color:#94A3B8;">Provider</td><td style="padding:6px 0; text-align:right; font-weight:600;">${escapeHtml(providerLabel)}</td></tr>
+          <tr><td style="padding:6px 0; color:#94A3B8;">Environment</td><td style="padding:6px 0; text-align:right; text-transform:capitalize;">${escapeHtml(data.environment)}</td></tr>
+          <tr><td style="padding:6px 0; color:#94A3B8;">Status</td><td style="padding:6px 0; text-align:right; font-family:monospace; text-transform:uppercase;">${escapeHtml(data.status)}</td></tr>
+          ${data.branch ? `<tr><td style="padding:6px 0; color:#94A3B8;">Branch</td><td style="padding:6px 0; text-align:right; font-family:monospace;">${escapeHtml(data.branch)}</td></tr>` : ""}
+          ${shortSha ? `<tr><td style="padding:6px 0; color:#94A3B8;">Commit</td><td style="padding:6px 0; text-align:right; font-family:monospace;">${escapeHtml(shortSha)}</td></tr>` : ""}
+          <tr><td style="padding:6px 0; color:#94A3B8;">Timestamp (UTC)</td><td style="padding:6px 0; text-align:right; font-family:monospace;">${escapeHtml(formatUtcTimestamp(data.eventTimestamp))}</td></tr>
+        </table>
+        ${
+          data.commitMessage
+            ? `<div style="margin-top:16px; padding:12px 14px; background:#0F172A; border:1px solid #334155; border-radius:6px; font-size:13px; color:#CBD5E1;">${escapeHtml(data.commitMessage)}</div>`
+            : ""
+        }
+        <div style="margin-top:24px;">
+          <a href="${escapeHtml(projectUrl)}" style="display:inline-block; background:#2563EB; color:#FFFFFF; text-decoration:none; padding:10px 18px; border-radius:6px; font-weight:600; font-size:13px;">Open Project in PulseWatch</a>
+          ${
+            data.inspectorUrl
+              ? `<a href="${escapeHtml(data.inspectorUrl)}" style="display:inline-block; margin-left:10px; background:#334155; color:#F8FAFC; text-decoration:none; padding:10px 16px; border-radius:6px; font-weight:600; font-size:13px;">Provider Logs</a>`
+              : ""
+          }
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  return { subject, html, text: textLines.join("\n") };
+}
+

@@ -14,12 +14,16 @@ import { CopyButton } from "@/components/shared/copy-button";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 import { getEnvReadiness } from "@/server/env";
 import { getOperationalHealthSummary } from "@/server/health/status";
+import { isMissingSchemaError } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
 
 export default async function SetupPage() {
   const readiness = getEnvReadiness();
   const health = await getOperationalHealthSummary();
+  const isSchemaMissing =
+    health.database.status === "error" &&
+    isMissingSchemaError({ message: health.database.error ?? "" });
 
   const envChecks = [
     {
@@ -97,12 +101,15 @@ export default async function SetupPage() {
       statusLabel:
         health.database.status === "connected"
           ? `Connected (${health.database.latencyMs ?? 1} ms)`
-          : health.database.status === "unconfigured"
-            ? "Not configured"
-            : "Connection failed",
-      detail:
-        health.database.error ??
-        "Live query against public.projects succeeded.",
+          : isSchemaMissing
+            ? "Migrations pending"
+            : health.database.status === "unconfigured"
+              ? "Not configured"
+              : "Connection failed",
+      detail: isSchemaMissing
+        ? "Supabase is reachable, but the public.projects table was not found in the schema cache. Apply all four SQL migrations in Step 03 inside your Supabase SQL Editor, then refresh this page."
+        : (health.database.error ??
+          "Live query against public.projects succeeded."),
     },
     {
       name: "Scheduled Monitoring Execution",
@@ -154,6 +161,7 @@ export default async function SetupPage() {
     "202611280001_initial_schema.sql",
     "202611280002_rpc_and_rls.sql",
     "202611280003_hardening_rpc_analytics_rls.sql",
+    "202611290004_deployments_maintenance_organization.sql",
   ];
 
   return (
@@ -175,7 +183,8 @@ export default async function SetupPage() {
 
           <div className="flex items-center gap-3 shrink-0">
             <ThemeToggle compact />
-            {readiness.isReadyForDashboard ? (
+            {readiness.isReadyForDashboard &&
+            health.database.status === "connected" ? (
               <Link
                 href="/dashboard"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-all whitespace-nowrap shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
@@ -280,6 +289,27 @@ export default async function SetupPage() {
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
             </div>
+          ) : readiness.isReadyForDashboard && isSchemaMissing ? (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="flex items-start gap-3 text-sm text-amber-800 dark:text-amber-300">
+                <CircleAlert className="h-5 w-5 shrink-0 mt-0.5" />
+                <span>
+                  Supabase credentials are configured, but the PulseWatch tables
+                  have not been created yet ({" "}
+                  <code className="font-mono text-xs">public.projects</code> not
+                  found in schema cache). Run the four SQL migrations in Step 03
+                  inside your Supabase SQL Editor, then refresh to unlock the
+                  dashboard.
+                </span>
+              </div>
+              <Link
+                href="/setup"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-4 py-2 text-xs font-medium text-foreground hover:bg-muted whitespace-nowrap shrink-0"
+              >
+                <span>Re-check Status</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </div>
           ) : readiness.isReadyForDashboard ? (
             <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div className="flex items-center gap-3 text-sm text-amber-800 dark:text-amber-300">
@@ -291,10 +321,10 @@ export default async function SetupPage() {
                 </span>
               </div>
               <Link
-                href="/dashboard"
+                href="/setup"
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-4 py-2 text-xs font-medium text-foreground hover:bg-muted whitespace-nowrap shrink-0"
               >
-                <span>Open Dashboard</span>
+                <span>Re-check Status</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
             </div>
@@ -453,7 +483,7 @@ export default async function SetupPage() {
               </div>
 
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Apply all three PostgreSQL migrations in order inside your
+                Apply all four PostgreSQL migrations in order inside your
                 Supabase SQL Editor or CLI:
               </p>
 

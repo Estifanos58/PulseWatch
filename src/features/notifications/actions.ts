@@ -32,6 +32,11 @@ export async function updateNotificationSettingsAction(
         alert_email: parsed.data.alert_email,
         notify_on_incident_open: parsed.data.notify_on_incident_open,
         notify_on_incident_resolved: parsed.data.notify_on_incident_resolved,
+        notify_on_deployment_failed: parsed.data.notify_on_deployment_failed,
+        notify_on_deployment_succeeded:
+          parsed.data.notify_on_deployment_succeeded,
+        notify_on_deployment_canceled:
+          parsed.data.notify_on_deployment_canceled,
       },
       { onConflict: "id" }
     );

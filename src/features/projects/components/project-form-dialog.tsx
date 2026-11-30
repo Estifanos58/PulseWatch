@@ -15,11 +15,19 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   createProjectAction,
   updateProjectAction,
 } from "@/features/projects/actions";
+import type { ProjectEnvironment } from "@/lib/constants/monitoring";
 import { slugifyProjectName } from "@/lib/validation/schemas";
 import type { ProjectRecord } from "@/types/database";
 
@@ -43,6 +51,13 @@ export function ProjectFormDialog({
   const [description, setDescription] = React.useState(
     project?.description ?? ""
   );
+  const [environment, setEnvironment] = React.useState<ProjectEnvironment>(
+    project?.environment ?? "production"
+  );
+  const [category, setCategory] = React.useState(project?.category ?? "");
+  const [tagsInput, setTagsInput] = React.useState(
+    (project?.tags ?? []).join(", ")
+  );
   const [isPublic, setIsPublic] = React.useState(project?.is_public ?? false);
   const [sortOrder, setSortOrder] = React.useState(
     String(project?.sort_order ?? 0)
@@ -58,6 +73,9 @@ export function ProjectFormDialog({
       setSlug(project?.slug ?? "");
       setSlugTouched(mode === "edit");
       setDescription(project?.description ?? "");
+      setEnvironment(project?.environment ?? "production");
+      setCategory(project?.category ?? "");
+      setTagsInput((project?.tags ?? []).join(", "));
       setIsPublic(project?.is_public ?? false);
       setSortOrder(String(project?.sort_order ?? 0));
       setErrorMessage(null);
@@ -83,6 +101,9 @@ export function ProjectFormDialog({
       name,
       slug,
       description,
+      environment,
+      category,
+      tags: tagsInput,
       is_public: isPublic,
       sort_order: Number(sortOrder) || 0,
     };
@@ -118,8 +139,8 @@ export function ProjectFormDialog({
             {mode === "create" ? "Add Project" : "Edit Project"}
           </DialogTitle>
           <DialogDescription>
-            Group frontend, backend, and health monitors under one deployed
-            application. Projects remain private unless explicitly published.
+            Group frontend, backend, health monitors, and deployment
+            integrations under one deployed application.
           </DialogDescription>
         </DialogHeader>
 
@@ -133,39 +154,79 @@ export function ProjectFormDialog({
             </div>
           ) : null}
 
-          <div className="space-y-1.5">
-            <Label htmlFor="project-name">Project Name</Label>
-            <Input
-              id="project-name"
-              value={name}
-              onChange={(e) => handleNameChange(e.target.value)}
-              placeholder="e.g. ForgeLAB"
-              required
-            />
-            {fieldErrors.name?.[0] ? (
-              <p className="text-xs text-rose-500">{fieldErrors.name[0]}</p>
-            ) : null}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="project-name">Project Name</Label>
+              <Input
+                id="project-name"
+                value={name}
+                onChange={(e) => handleNameChange(e.target.value)}
+                placeholder="e.g. ForgeLAB"
+                required
+              />
+              {fieldErrors.name?.[0] ? (
+                <p className="text-xs text-rose-500">{fieldErrors.name[0]}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="project-slug">URL Slug</Label>
+              <Input
+                id="project-slug"
+                value={slug}
+                onChange={(e) => {
+                  setSlugTouched(true);
+                  setSlug(e.target.value.toLowerCase());
+                }}
+                placeholder="e.g. forgelab"
+                className="font-mono text-xs"
+                required
+              />
+              {fieldErrors.slug?.[0] ? (
+                <p className="text-xs text-rose-500">{fieldErrors.slug[0]}</p>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="project-environment">Environment</Label>
+              <Select
+                value={environment}
+                onValueChange={(v) => setEnvironment(v as ProjectEnvironment)}
+              >
+                <SelectTrigger id="project-environment">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="production">Production</SelectItem>
+                  <SelectItem value="staging">Staging</SelectItem>
+                  <SelectItem value="development">Development</SelectItem>
+                  <SelectItem value="other">Other</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="project-category">Category (Optional)</Label>
+              <Input
+                id="project-category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                placeholder="e.g. SaaS, API, Portfolio"
+              />
+            </div>
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="project-slug">URL Slug</Label>
+            <Label htmlFor="project-tags">Tags (Optional, comma-separated)</Label>
             <Input
-              id="project-slug"
-              value={slug}
-              onChange={(e) => {
-                setSlugTouched(true);
-                setSlug(e.target.value.toLowerCase());
-              }}
-              placeholder="e.g. forgelab"
+              id="project-tags"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+              placeholder="e.g. nextjs, render, critical"
               className="font-mono text-xs"
-              required
             />
-            <p className="text-xs text-muted-foreground">
-              Used for routing and public status API references.
-            </p>
-            {fieldErrors.slug?.[0] ? (
-              <p className="text-xs text-rose-500">{fieldErrors.slug[0]}</p>
-            ) : null}
           </div>
 
           <div className="space-y-1.5">

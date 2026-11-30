@@ -42,6 +42,7 @@ export async function createProjectAction(
 
     revalidatePath("/dashboard");
     revalidatePath("/projects");
+    revalidatePath("/deployments");
     return { ok: true, data: data as ProjectRecord };
   } catch (err) {
     return { ok: false, error: sanitizeErrorMessage(err) };
@@ -84,6 +85,7 @@ export async function updateProjectAction(
 
     revalidatePath("/dashboard");
     revalidatePath("/projects");
+    revalidatePath("/deployments");
     revalidatePath(`/projects/${projectId}`);
     return { ok: true, data: data as ProjectRecord };
   } catch (err) {
@@ -113,6 +115,7 @@ export async function toggleProjectArchiveAction(
 
     revalidatePath("/dashboard");
     revalidatePath("/projects");
+    revalidatePath("/deployments");
     revalidatePath(`/projects/${projectId}`);
     return { ok: true };
   } catch (err) {
@@ -134,6 +137,7 @@ export async function deleteProjectAction(
 
     revalidatePath("/dashboard");
     revalidatePath("/projects");
+    revalidatePath("/deployments");
     return { ok: true };
   } catch (err) {
     return { ok: false, error: sanitizeErrorMessage(err) };

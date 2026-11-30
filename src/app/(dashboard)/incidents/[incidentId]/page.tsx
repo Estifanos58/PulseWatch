@@ -1,8 +1,21 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowRight, ChevronRight } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronRight,
+  ExternalLink,
+  GitBranch,
+  GitCommitHorizontal,
+  Rocket,
+} from "lucide-react";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
+import {
+  DeploymentStatusIndicator,
+  formatDeploymentEnvironment,
+  formatDeploymentProvider,
+} from "@/features/deployments/components/deployment-status-badge";
 import { formatIncidentDuration } from "@/lib/formatting";
+import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { getIncidentDetailById } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
@@ -13,11 +26,16 @@ export default async function IncidentDetailPage({
   params: Promise<{ incidentId: string }>;
 }) {
   const { incidentId } = await params;
-  const incident = await getIncidentDetailById(incidentId);
+  const incident = await withSchemaSetupRedirect(() =>
+    getIncidentDetailById(incidentId)
+  );
 
   if (!incident) {
     notFound();
   }
+
+  const correlated = incident.correlatedDeployments ?? [];
+  const recentDeploys = incident.recentProjectDeployments ?? [];
 
   return (
     <div className="space-y-8">
@@ -117,6 +135,117 @@ export default async function IncidentDetailPage({
         </p>
       </section>
 
+      {/* Deployment & Incident Correlation */}
+      <section className="console-panel rounded-xl overflow-hidden">
+        <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-foreground flex items-center gap-2">
+              <Rocket className="h-4 w-4 text-primary" aria-hidden="true" />
+              <span>Deployment Correlation (60m Window)</span>
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Timing proximity between project deployments and outage onset —
+              always verify provider logs before concluding root cause.
+            </p>
+          </div>
+          <Link
+            href="/deployments"
+            className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
+          >
+            View Deployment Timeline
+          </Link>
+        </div>
+
+        {correlated.length > 0 ? (
+          <div className="divide-y divide-border">
+            {correlated.map((item) => (
+              <div
+                key={item.deployment.id}
+                className="px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-foreground">
+                      {formatDeploymentProvider(item.deployment.provider)}
+                      {item.deployment.integration_label
+                        ? ` · ${item.deployment.integration_label}`
+                        : ""}
+                    </span>
+                    <DeploymentStatusIndicator status={item.deployment.status} />
+                    <span className="text-muted-foreground capitalize">
+                      {formatDeploymentEnvironment(item.deployment.environment)}
+                    </span>
+                    <span
+                      className={
+                        item.proximity === "high_proximity"
+                          ? "font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400"
+                          : "font-mono text-[11px] text-muted-foreground"
+                      }
+                    >
+                      {item.minutesBeforeIncident}m before onset
+                    </span>
+                  </div>
+                  <p className="text-muted-foreground">{item.note}</p>
+                  <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
+                    {item.deployment.branch ? (
+                      <span className="inline-flex items-center gap-1">
+                        <GitBranch className="h-3 w-3" />
+                        {item.deployment.branch}
+                      </span>
+                    ) : null}
+                    {item.deployment.commit_sha ? (
+                      <span className="inline-flex items-center gap-1">
+                        <GitCommitHorizontal className="h-3 w-3" />
+                        {item.deployment.commit_sha.slice(0, 7)}
+                      </span>
+                    ) : null}
+                    {item.deployment.commit_message ? (
+                      <span className="truncate max-w-md">
+                        {item.deployment.commit_message}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                {item.deployment.inspector_url ? (
+                  <a
+                    href={item.deployment.inspector_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-primary hover:underline font-medium shrink-0"
+                  >
+                    <span>Provider Logs</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="p-5 space-y-2 text-xs text-muted-foreground">
+            <p>
+              No deployments were recorded for {incident.project_name} within 60
+              minutes before this outage started.
+            </p>
+            {recentDeploys.length > 0 ? (
+              <p className="font-mono text-[11px]">
+                Most recent project deployment:{" "}
+                {formatDeploymentProvider(recentDeploys[0].provider)} (
+                {recentDeploys[0].status}) at{" "}
+                <LocalTimestamp
+                  iso={
+                    recentDeploys[0].completed_at ??
+                    recentDeploys[0].last_event_at
+                  }
+                  mode="full"
+                />
+                .
+              </p>
+            ) : null}
+          </div>
+        )}
+      </section>
+
       {/* Notification Outbox Audit Log */}
       <section className="console-panel rounded-xl overflow-hidden">
         <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex items-center justify-between">
@@ -131,7 +260,8 @@ export default async function IncidentDetailPage({
         {incident.notifications.length === 0 ? (
           <div className="p-6 text-xs text-muted-foreground">
             No notification events were queued for this incident (alerts may
-            have been disabled or no alert email was configured).
+            have been disabled, suppressed by an active maintenance window, or
+            no alert email was configured).
           </div>
         ) : (
           <div className="overflow-x-auto">

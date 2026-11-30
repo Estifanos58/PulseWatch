@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import { formatIncidentDuration } from "@/lib/formatting";
+import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { listIncidentsWithContext } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
 
 export default async function IncidentsPage() {
-  const incidents = await listIncidentsWithContext(100);
+  const incidents = await withSchemaSetupRedirect(() =>
+    listIncidentsWithContext(100)
+  );
   const openCount = incidents.filter((i) => i.state === "open").length;
   const resolvedCount = incidents.filter((i) => i.state === "resolved").length;
 
