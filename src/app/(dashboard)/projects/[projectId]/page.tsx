@@ -319,8 +319,8 @@ export default async function ProjectDetailPage({
         {deployments.length === 0 ? (
           <div className="p-6 text-xs text-muted-foreground">
             No deployment events recorded for {project.name} yet. Connect your
-            Vercel frontend or Render backend service ID above and configure
-            signed webhooks on the Deployments page.
+            Vercel frontend or Render backend service ID above to associate
+            provider deployments with this project.
           </div>
         ) : (
           <div className="overflow-x-auto">
