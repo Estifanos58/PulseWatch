@@ -303,16 +303,20 @@ export function MonitorFormDialog({
 
           <div className="space-y-1.5">
             <Label htmlFor="monitor-body">
-              Expected Plain-Text Body Substring (Optional, GET only)
+              Expected Response Body or JSON (Optional, GET only)
             </Label>
             <Input
               id="monitor-body"
               value={expectedBodyText}
               onChange={(e) => setExpectedBodyText(e.target.value)}
-              placeholder='e.g. "status":"ok" (checked within first 64 KiB)'
+              placeholder='e.g. "status":"UP" or full health JSON payload'
               className="font-mono text-xs"
               disabled={httpMethod === "HEAD"}
             />
+            <p className="text-[11px] text-muted-foreground">
+              Matches exact substring or JSON structure within the first 64 KiB
+              (dynamic timestamp/uptime keys and whitespace are tolerated).
+            </p>
             {fieldErrors.expected_body_text?.[0] ? (
               <p className="text-xs text-rose-500">
                 {fieldErrors.expected_body_text[0]}

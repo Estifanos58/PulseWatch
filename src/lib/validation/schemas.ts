@@ -117,7 +117,7 @@ export const monitorInputSchema = z
     expected_body_text: z
       .string()
       .trim()
-      .max(200, "Response assertion text must be 200 characters or fewer")
+      .max(1000, "Response assertion text must be 1000 characters or fewer")
       .optional()
       .nullable()
       .transform((v) => (v && v.length > 0 ? v : null)),

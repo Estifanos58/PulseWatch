@@ -48,6 +48,142 @@ export function isExpectedHttpStatus(
   return expectedCodes.includes(status);
 }
 
+const VOLATILE_JSON_TIMESTAMP_KEYS = new Set([
+  "timestamp",
+  "time",
+  "ts",
+  "date",
+  "datetime",
+  "checkedat",
+  "checked_at",
+  "updatedat",
+  "updated_at",
+  "createdat",
+  "created_at",
+  "servertime",
+  "server_time",
+  "uptime",
+  "uptimeseconds",
+  "uptime_seconds",
+  "durationms",
+  "duration_ms",
+  "latencyms",
+  "latency_ms",
+]);
+
+function stripBomAndTrim(value: string): string {
+  return value.replace(/^\uFEFF/, "").trim();
+}
+
+function parseJsonObjectOrArray(raw: string): unknown | undefined {
+  const trimmed = stripBomAndTrim(raw);
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Handle accidental outer quotes copied around a JSON payload (e.g. `"{"status":"UP"}"`)
+  if (
+    trimmed.length >= 4 &&
+    ((trimmed.startsWith('"{') && trimmed.endsWith('}"')) ||
+      (trimmed.startsWith("'{") && trimmed.endsWith("}'")) ||
+      (trimmed.startsWith('"[') && trimmed.endsWith(']"')) ||
+      (trimmed.startsWith("'[") && trimmed.endsWith("]'")))
+  ) {
+    try {
+      return JSON.parse(trimmed.slice(1, -1));
+    } catch {
+      return undefined;
+    }
+  }
+
+  return undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function matchesExpectedJsonStructure(actual: unknown, expected: unknown): boolean {
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) {
+      return false;
+    }
+    return expected.every((item, idx) =>
+      matchesExpectedJsonStructure(actual[idx], item)
+    );
+  }
+
+  if (isPlainRecord(expected)) {
+    if (!isPlainRecord(actual)) {
+      return false;
+    }
+    for (const [key, expectedVal] of Object.entries(expected)) {
+      if (!Object.prototype.hasOwnProperty.call(actual, key)) {
+        return false;
+      }
+      const actualVal = actual[key];
+      if (VOLATILE_JSON_TIMESTAMP_KEYS.has(key.toLowerCase())) {
+        const expectedIsNonEmptyPrimitive =
+          (typeof expectedVal === "string" && expectedVal.length > 0) ||
+          typeof expectedVal === "number";
+        const actualIsNonEmptyPrimitive =
+          (typeof actualVal === "string" && actualVal.length > 0) ||
+          typeof actualVal === "number";
+        if (
+          expectedIsNonEmptyPrimitive &&
+          actualIsNonEmptyPrimitive &&
+          typeof actualVal === typeof expectedVal
+        ) {
+          continue;
+        }
+      }
+      if (!matchesExpectedJsonStructure(actualVal, expectedVal)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  return actual === expected;
+}
+
+/**
+ * Matches expected response body text against the HTTP response body.
+ * - Preserves strict substring matching for plain text and partial snippets.
+ * - When the expected value is a JSON object/array and the response body is
+ *   also valid JSON, compares keys and values structurally (ignoring JSON
+ *   whitespace/key order and volatile timestamp/uptime fields) so copying a
+ *   live `/health` JSON response works across timestamp updates while still
+ *   failing whenever any health status or check field changes.
+ */
+export function doesResponseBodyMatchExpected(
+  actualBody: string,
+  expectedText: string | null | undefined
+): boolean {
+  const expected = expectedText?.trim() ?? "";
+  if (!expected) return true;
+
+  if (actualBody.includes(expected)) {
+    return true;
+  }
+
+  const expectedJson = parseJsonObjectOrArray(expected);
+  if (expectedJson === undefined) {
+    return false;
+  }
+
+  const actualJson = parseJsonObjectOrArray(actualBody);
+  if (actualJson === undefined) {
+    return false;
+  }
+
+  return matchesExpectedJsonStructure(actualJson, expectedJson);
+}
+
 interface RawHopResponse {
   statusCode: number;
   locationHeader: string | null;
@@ -459,7 +595,7 @@ export async function executeMonitorCheck(
       if (
         config.expectedBodyText &&
         config.httpMethod === "GET" &&
-        !response.bodyText.includes(config.expectedBodyText)
+        !doesResponseBodyMatchExpected(response.bodyText, config.expectedBodyText)
       ) {
         return {
           startedAt: startedDate.toISOString(),

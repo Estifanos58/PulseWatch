@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { executeMonitorCheck } from "@/server/monitoring/check-executor";
+import {
+  doesResponseBodyMatchExpected,
+  executeMonitorCheck,
+} from "@/server/monitoring/check-executor";
 import {
   UnsafeUrlError,
   isBlockedIpAddress,
@@ -225,5 +228,72 @@ describe("URL Safety & Connection-Time SSRF Protection (MASTER_PLAN §7.3)", () 
     );
     expect(redirectLoop.outcome).toBe("failure");
     expect(redirectLoop.errorCode).toBe("too_many_redirects");
+  });
+
+  it("matches JSON health responses with dynamic timestamps while still failing degraded/down JSON values", async () => {
+    const publicDns = async () => [{ address: "93.184.216.34", family: 4 }];
+    const expectedJson =
+      '{"status":"UP","checks":{"mongodb":"UP","storage":"UP"},"timestamp":"2026-11-30T17:03:25.617462154Z"}';
+
+    // Exact JSON with updated timestamp + pretty whitespace -> succeeds
+    const healthyCheck = await executeMonitorCheck(
+      {
+        targetUrl: "https://api.example.com/health",
+        httpMethod: "GET",
+        expectedStatusCodes: [200],
+        expectedBodyText: expectedJson,
+        timeoutMs: 5000,
+        slowThresholdMs: 2000,
+      },
+      {
+        dnsLookupFn: publicDns,
+        hopExecutor: async () => ({
+          statusCode: 200,
+          locationHeader: null,
+          bodyText: JSON.stringify(
+            {
+              timestamp: "2026-11-30T17:15:00.999999999Z",
+              checks: { storage: "UP", mongodb: "UP" },
+              status: "UP",
+            },
+            null,
+            2
+          ),
+        }),
+      }
+    );
+    expect(healthyCheck.outcome).toBe("success");
+    expect(healthyCheck.errorCode).toBeNull();
+
+    // Accidental outer quotes around expected JSON -> still works
+    expect(
+      doesResponseBodyMatchExpected(
+        '{"status":"UP","checks":{"mongodb":"UP","storage":"UP"},"timestamp":"2026-11-30T17:20:00Z"}',
+        `"${expectedJson}"`
+      )
+    ).toBe(true);
+
+    // Nested dependency unhealthy -> MUST fail content_mismatch
+    const unhealthyDep = await executeMonitorCheck(
+      {
+        targetUrl: "https://api.example.com/health",
+        httpMethod: "GET",
+        expectedStatusCodes: [200],
+        expectedBodyText: expectedJson,
+        timeoutMs: 5000,
+        slowThresholdMs: 2000,
+      },
+      {
+        dnsLookupFn: publicDns,
+        hopExecutor: async () => ({
+          statusCode: 200,
+          locationHeader: null,
+          bodyText:
+            '{"status":"DOWN","checks":{"mongodb":"DOWN","storage":"UP"},"timestamp":"2026-11-30T17:15:00Z"}',
+        }),
+      }
+    );
+    expect(unhealthyDep.outcome).toBe("failure");
+    expect(unhealthyDep.errorCode).toBe("content_mismatch");
   });
 });
