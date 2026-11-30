@@ -79,16 +79,6 @@ export const DEPLOYMENT_STATUSES = [
 ] as const;
 export type DeploymentStatus = (typeof DEPLOYMENT_STATUSES)[number];
 
-export const WEBHOOK_PROCESSING_STATUSES = [
-  "processed",
-  "ignored",
-  "duplicate",
-  "rejected",
-  "failed",
-] as const;
-export type WebhookProcessingStatus =
-  (typeof WEBHOOK_PROCESSING_STATUSES)[number];
-
 export const PROJECT_ENVIRONMENTS = [
   "production",
   "staging",

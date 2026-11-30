@@ -1,16 +1,10 @@
-import { createHmac } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import path from "path";
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { GET as getHealthDetailed } from "@/app/api/health/route";
 import { GET as getHealthReady } from "@/app/api/health/ready/route";
-import {
-  processDeploymentWebhook,
-  type DeploymentWebhookPort,
-} from "@/server/deployments/processor";
 import { dispatchDueNotifications } from "@/server/notifications/dispatcher";
-import { checkRateLimit, resetRateLimitBuckets } from "@/server/security/rate-limit";
 import type { NotificationOutboxRecord } from "@/types/database";
 
 describe("Phase 1 — Cron SQL Syntax, Public Assets Hygiene & Secured Health Endpoints", () => {
@@ -99,131 +93,7 @@ describe("Phase 1 — Cron SQL Syntax, Public Assets Hygiene & Secured Health En
   });
 });
 
-describe("Phase 2 — End-to-End Deployment Webhook Ingestion & Notification Dispatch", () => {
-  beforeEach(() => {
-    resetRateLimitBuckets();
-  });
-
-  it("processes valid Vercel webhook, enforces idempotency & out-of-order rejection, and dispatches deployment email", async () => {
-    const secret = "vercel_e2e_secret_01";
-    const seenEventIds = new Set<string>();
-    const auditLog: Array<{ status: string; summary?: string | null }> = [];
-    const dispatchMock = vi.fn(async () => undefined);
-
-    const ports: DeploymentWebhookPort = {
-      async upsertDeploymentEvent(event) {
-        if (seenEventIds.has(event.webhookEventId)) {
-          return {
-            applied: false,
-            duplicate: true,
-            ignored: false,
-            out_of_order: false,
-          };
-        }
-        seenEventIds.add(event.webhookEventId);
-        return {
-          applied: true,
-          duplicate: false,
-          ignored: false,
-          out_of_order: false,
-          deployment_id: "dep-uuid-100",
-          project_id: "proj-uuid-1",
-          status: event.status,
-          outbox_id: event.status === "error" ? "outbox-deploy-1" : null,
-        };
-      },
-      async recordWebhookAudit(params) {
-        auditLog.push({
-          status: params.processingStatus,
-          summary: params.errorSummary,
-        });
-      },
-      dispatchNotifications: dispatchMock,
-    };
-
-    const payload = JSON.stringify({
-      id: "uev_fail_01",
-      type: "deployment.error",
-      createdAt: 1764417600000,
-      payload: {
-        project: { id: "prj_web_01" },
-        target: "production",
-        deployment: {
-          id: "dpl_fail_01",
-          url: "app.vercel.app",
-          meta: {
-            githubCommitRef: "main",
-            githubCommitSha: "11223344",
-            githubCommitMessage: "Deploy breaking change",
-          },
-        },
-      },
-    });
-
-    const sig = createHmac("sha1", secret).update(payload, "utf8").digest("hex");
-
-    // 1. Valid signed delivery -> 200 applied + triggers notification dispatch
-    const firstRes = await processDeploymentWebhook({
-      provider: "vercel",
-      rawBody: payload,
-      headers: new Headers({ "x-vercel-signature": sig }),
-      secretOverride: secret,
-      fallbackAlertEmail: "owner@example.com",
-      ports,
-    });
-    expect(firstRes.status).toBe(200);
-    expect(firstRes.body.applied).toBe(true);
-    expect(dispatchMock).toHaveBeenCalledTimes(1);
-
-    // 2. Duplicate replay of same event -> 200 duplicate, no second notification dispatch
-    const dupRes = await processDeploymentWebhook({
-      provider: "vercel",
-      rawBody: payload,
-      headers: new Headers({ "x-vercel-signature": sig }),
-      secretOverride: secret,
-      fallbackAlertEmail: "owner@example.com",
-      ports,
-    });
-    expect(dupRes.status).toBe(200);
-    expect(dupRes.body.duplicate).toBe(true);
-    expect(dispatchMock).toHaveBeenCalledTimes(1);
-
-    // 3. Invalid signature -> 401 + sanitized rejection audit
-    const badSigRes = await processDeploymentWebhook({
-      provider: "vercel",
-      rawBody: payload,
-      headers: new Headers({
-        "x-vercel-signature": "0000000000000000000000000000000000000000",
-      }),
-      secretOverride: secret,
-      ports,
-    });
-    expect(badSigRes.status).toBe(401);
-    expect(auditLog.some((a) => a.status === "rejected")).toBe(true);
-
-    // 4. Missing webhook secret -> 503
-    const unconfiguredRes = await processDeploymentWebhook({
-      provider: "vercel",
-      rawBody: payload,
-      headers: new Headers({ "x-vercel-signature": sig }),
-      secretOverride: null,
-      ports,
-    });
-    expect(unconfiguredRes.status).toBe(503);
-  });
-
-  it("enforces bounded webhook rate limiting", () => {
-    const nowMs = Date.parse("2026-11-29T12:00:00.000Z");
-    const r1 = checkRateLimit({ key: "test:ip", limit: 2, windowMs: 60_000, nowMs });
-    const r2 = checkRateLimit({ key: "test:ip", limit: 2, windowMs: 60_000, nowMs });
-    const r3 = checkRateLimit({ key: "test:ip", limit: 2, windowMs: 60_000, nowMs });
-
-    expect(r1.allowed).toBe(true);
-    expect(r2.allowed).toBe(true);
-    expect(r3.allowed).toBe(false);
-    expect(r3.retryAfterSeconds).toBeGreaterThan(0);
-  });
-
+describe("Phase 2 — Deployment Outbox Notification Dispatch", () => {
   it("dispatches deployment_failed outbox notifications via Resend sender", async () => {
     const sentEmails: Array<{ subject: string; idempotencyKey?: string }> = [];
     const deployOutboxItem: NotificationOutboxRecord = {

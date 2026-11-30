@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
  * Requires either an authenticated single-owner Supabase Auth session or a valid
  * `Authorization: Bearer <MONITOR_CRON_SECRET>` header. Unauthenticated requests
  * are rejected with 401 so database errors, scheduler history, environment
- * variable names, webhook failures, and notification counts are never leaked.
+ * variable names, and notification counts are never leaked.
  */
 export async function GET(request: NextRequest) {
   const auth = await isAuthorizedHealthRequest(request);

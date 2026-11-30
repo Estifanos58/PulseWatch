@@ -12,7 +12,6 @@ import type {
   MonitoringRunStatus,
   NotificationEventType,
   ProjectEnvironment,
-  WebhookProcessingStatus,
 } from "@/lib/constants/monitoring";
 
 export interface ProjectRecord {
@@ -169,20 +168,6 @@ export interface DeploymentRecord {
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;
-}
-
-export interface DeploymentWebhookEventRecord {
-  id: string;
-  provider: DeploymentProvider;
-  webhook_event_id: string;
-  event_type: string;
-  external_deployment_id: string | null;
-  provider_project_id: string | null;
-  project_id: string | null;
-  processing_status: WebhookProcessingStatus;
-  error_summary: string | null;
-  event_timestamp: string | null;
-  received_at: string;
 }
 
 export interface MaintenanceWindowRecord {

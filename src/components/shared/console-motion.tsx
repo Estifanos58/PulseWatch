@@ -20,9 +20,9 @@ export function ConsoleReveal({
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 8 }}
+      initial={false}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.24, delay, ease: EASE_OUT_EXPO }}
+      transition={{ duration: 0.2, delay, ease: EASE_OUT_EXPO }}
       className={className}
     >
       {children}
@@ -39,7 +39,7 @@ export function ConsoleStagger({
 }) {
   return (
     <motion.div
-      initial="hidden"
+      initial={false}
       animate="visible"
       variants={{
         hidden: {},
@@ -66,11 +66,11 @@ export function ConsoleStaggerItem({
   return (
     <motion.div
       variants={{
-        hidden: { opacity: 0, y: 8 },
+        hidden: { opacity: 1, y: 0 },
         visible: {
           opacity: 1,
           y: 0,
-          transition: { duration: 0.22, ease: EASE_OUT_EXPO },
+          transition: { duration: 0.2, ease: EASE_OUT_EXPO },
         },
       }}
       className={className}
