@@ -39,14 +39,14 @@ export default async function IncidentDetailPage({
 
   return (
     <div className="space-y-8">
-      <section className="console-panel rounded-xl p-6 space-y-4">
+      <header className="border-b border-border pb-6 space-y-4">
         <nav
           aria-label="Breadcrumb"
           className="flex items-center gap-1.5 text-xs text-muted-foreground"
         >
           <Link
             href="/incidents"
-            className="hover:text-primary transition-colors"
+            className="hover:text-accent transition-colors"
           >
             Incidents
           </Link>
@@ -83,17 +83,20 @@ export default async function IncidentDetailPage({
 
           <Link
             href={`/projects/${incident.project_id}/monitors/${incident.monitor_id}`}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline whitespace-nowrap shrink-0"
+            className="group inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline whitespace-nowrap shrink-0"
           >
             <span>Inspect Monitor Details</span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <ArrowRight
+              className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+              aria-hidden="true"
+            />
           </Link>
         </div>
-      </section>
+      </header>
 
-      {/* 3-Stage Incident Timeline */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="console-panel rounded-xl p-5">
+      {/* Unified 3-Stage Hairline Timeline Bar */}
+      <div className="rounded-xl border border-border bg-card grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border overflow-hidden">
+        <div className="p-5">
           <p className="text-xs text-muted-foreground">
             01. Outage Started (First Failure)
           </p>
@@ -102,7 +105,7 @@ export default async function IncidentDetailPage({
           </p>
         </div>
 
-        <div className="console-panel rounded-xl p-5">
+        <div className="p-5">
           <p className="text-xs text-muted-foreground">
             02. Confirmed (Threshold Reached)
           </p>
@@ -111,7 +114,7 @@ export default async function IncidentDetailPage({
           </p>
         </div>
 
-        <div className="console-panel rounded-xl p-5">
+        <div className="p-5">
           <p className="text-xs text-muted-foreground">03. Resolved At</p>
           <p className="mt-2 font-mono text-sm font-semibold tabular-nums text-foreground">
             {incident.resolved_at ? (
@@ -137,10 +140,13 @@ export default async function IncidentDetailPage({
 
       {/* Deployment & Incident Correlation */}
       <section className="console-panel rounded-xl overflow-hidden">
-        <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
             <h2 className="font-display text-sm font-semibold text-foreground flex items-center gap-2">
-              <Rocket className="h-4 w-4 text-primary" aria-hidden="true" />
+              <Rocket
+                className="h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
               <span>Deployment Correlation (60m Window)</span>
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
@@ -150,7 +156,7 @@ export default async function IncidentDetailPage({
           </div>
           <Link
             href="/deployments"
-            className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
+            className="text-xs font-medium text-accent hover:underline whitespace-nowrap"
           >
             View Deployment Timeline
           </Link>
@@ -212,7 +218,7 @@ export default async function IncidentDetailPage({
                     href={item.deployment.inspector_url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-primary hover:underline font-medium shrink-0"
+                    className="inline-flex items-center gap-1 text-accent hover:underline font-medium shrink-0"
                   >
                     <span>Provider Logs</span>
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -248,7 +254,7 @@ export default async function IncidentDetailPage({
 
       {/* Notification Outbox Audit Log */}
       <section className="console-panel rounded-xl overflow-hidden">
-        <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex items-center justify-between">
+        <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex items-center justify-between">
           <h2 className="font-display text-sm font-semibold text-foreground">
             Notification Outbox History
           </h2>
@@ -284,7 +290,7 @@ export default async function IncidentDetailPage({
                 {incident.notifications.map((item) => (
                   <tr
                     key={item.id}
-                    className="hover:bg-primary/[0.04] transition-colors"
+                    className="hover:bg-muted/45 transition-colors"
                   >
                     <td className="px-5 py-3 font-mono text-foreground whitespace-nowrap">
                       {item.event_type}

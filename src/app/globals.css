@@ -2,65 +2,55 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #f6f9fc;
-  --foreground: #0b1221;
+  --background: #fafafa;
+  --foreground: #09090b;
   --card: #ffffff;
-  --card-elevated: #f8fbff;
-  --card-foreground: #0b1221;
-  --muted: #eef3f9;
-  --muted-foreground: #4b5c74;
-  --border: #dce5f0;
-  --input: #cbd8e6;
-  --primary: #0284c7;
-  --primary-foreground: #ffffff;
-  --accent: #0891b2;
+  --card-elevated: #f4f4f5;
+  --card-foreground: #09090b;
+  --muted: #f4f4f5;
+  --muted-foreground: #52525b;
+  --border: #e4e4e7;
+  --input: #d4d4d8;
+  --primary: #09090b;
+  --primary-foreground: #fafafa;
+  --accent: #2563eb;
   --accent-foreground: #ffffff;
-  --secondary: #eef4fa;
-  --secondary-foreground: #0b1221;
-  --destructive: #e11d48;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #09090b;
+  --destructive: #dc2626;
   --destructive-foreground: #ffffff;
-  --ring: #0284c7;
+  --ring: #2563eb;
 
   --status-operational: #059669;
   --status-degraded: #d97706;
-  --status-down: #e11d48;
-  --status-unknown: #64748b;
-
-  --grid-line: rgba(15, 23, 42, 0.045);
-  --atmosphere-glow: rgba(2, 132, 199, 0.08);
-  --specular-edge: rgba(255, 255, 255, 0.9);
-  --panel-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  --status-down: #dc2626;
+  --status-unknown: #71717a;
 }
 
 .dark {
-  --background: #050811;
-  --foreground: #f1f5f9;
-  --card: #0b1120;
-  --card-elevated: #10192d;
-  --card-foreground: #f1f5f9;
-  --muted: #111b2e;
-  --muted-foreground: #8fa3bf;
-  --border: rgba(148, 163, 184, 0.15);
-  --input: rgba(148, 163, 184, 0.22);
-  --primary: #38bdf8;
-  --primary-foreground: #03131f;
-  --accent: #06b6d4;
-  --accent-foreground: #03131f;
-  --secondary: #101a2e;
-  --secondary-foreground: #e2e8f0;
-  --destructive: #f43f5e;
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #111114;
+  --card-elevated: #18181b;
+  --card-foreground: #fafafa;
+  --muted: #18181b;
+  --muted-foreground: #a1a1aa;
+  --border: rgba(255, 255, 255, 0.085);
+  --input: rgba(255, 255, 255, 0.14);
+  --primary: #fafafa;
+  --primary-foreground: #09090b;
+  --accent: #3b82f6;
+  --accent-foreground: #ffffff;
+  --secondary: #18181b;
+  --secondary-foreground: #f4f4f5;
+  --destructive: #ef4444;
   --destructive-foreground: #ffffff;
-  --ring: #38bdf8;
+  --ring: #3b82f6;
 
-  --status-operational: #34d399;
-  --status-degraded: #fbbf24;
-  --status-down: #fb7185;
-  --status-unknown: #94a3b8;
-
-  --grid-line: rgba(148, 163, 184, 0.045);
-  --atmosphere-glow: rgba(56, 189, 248, 0.095);
-  --specular-edge: rgba(186, 230, 253, 0.08);
-  --panel-shadow: 0 1px 0 0 rgba(186, 230, 253, 0.06) inset, 0 12px 32px -16px rgba(0, 0, 0, 0.65);
+  --status-operational: #10b981;
+  --status-degraded: #f59e0b;
+  --status-down: #f43f5e;
+  --status-unknown: #71717a;
 }
 
 @theme inline {
@@ -116,29 +106,22 @@ body {
 
 .console-canvas {
   background-color: var(--background);
-  background-image:
-    radial-gradient(ellipse 80% 42% at 50% -8%, var(--atmosphere-glow), transparent 70%),
-    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-  background-size: 100% 100%, 40px 40px, 40px 40px;
-  background-attachment: fixed;
 }
 
 .console-panel {
   background-color: var(--card);
   border: 1px solid var(--border);
-  box-shadow: var(--panel-shadow);
 }
 
 .console-panel-interactive {
   transition:
-    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .console-panel-interactive:hover {
-  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+  border-color: color-mix(in srgb, var(--foreground) 20%, var(--border));
 }
 
 .font-display {
@@ -151,6 +134,34 @@ body {
 
 .text-balance {
   text-wrap: balance;
+}
+
+@keyframes pulsewatch-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pulsewatch-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-overlay-in {
+  animation: pulsewatch-overlay-in 150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-dialog-in {
+  animation: pulsewatch-dialog-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -35,7 +35,7 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-screen console-canvas text-foreground antialiased selection:bg-primary/25 selection:text-foreground">
+      <body className="min-h-screen console-canvas text-foreground antialiased selection:bg-accent/25 selection:text-foreground">
         <ThemeProvider>
           {children}
           <Toaster

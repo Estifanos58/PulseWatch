@@ -15,7 +15,7 @@ export default async function IncidentsPage() {
 
   return (
     <div className="space-y-8">
-      <section className="console-panel rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <header className="border-b border-border pb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground text-balance">
             Incidents
@@ -38,7 +38,7 @@ export default async function IncidentsPage() {
             </p>
           </div>
         </div>
-      </section>
+      </header>
 
       {incidents.length === 0 ? (
         <div className="console-panel rounded-xl border-dashed p-12 text-center">
@@ -55,7 +55,7 @@ export default async function IncidentsPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-border bg-card-elevated/40 text-muted-foreground">
+                <tr className="border-b border-border bg-card-elevated/60 text-muted-foreground">
                   <th className="px-5 py-3 font-medium">State</th>
                   <th className="px-4 py-3 font-medium">Project / Component</th>
                   <th className="px-4 py-3 font-medium">Reason</th>
@@ -76,7 +76,7 @@ export default async function IncidentsPage() {
                   return (
                     <tr
                       key={inc.id}
-                      className="hover:bg-primary/[0.04] transition-colors"
+                      className="hover:bg-muted/45 transition-colors"
                     >
                       <td className="px-5 py-4 whitespace-nowrap">
                         <span
@@ -92,7 +92,7 @@ export default async function IncidentsPage() {
                       <td className="px-4 py-4">
                         <Link
                           href={`/incidents/${inc.id}`}
-                          className="font-semibold text-foreground hover:text-primary transition-colors"
+                          className="font-semibold text-foreground hover:text-accent transition-colors"
                         >
                           {inc.project_name} / {inc.monitor_name}
                         </Link>

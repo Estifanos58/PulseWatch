@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { motion } from "motion/react";
+import { CONSOLE_EASE } from "@/components/shared/console-motion";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import { LatencyChart } from "@/features/analytics/components/latency-chart";
 import {
@@ -55,7 +56,7 @@ export function MonitorAnalyticsView({
         </div>
 
         <div
-          className="inline-flex items-center gap-1 rounded-lg border border-border bg-card/85 p-1 self-start"
+          className="inline-flex items-center gap-1 rounded-lg border border-border bg-card p-1 self-start"
           role="tablist"
           aria-label="Analytics time window"
         >
@@ -93,9 +94,9 @@ export function MonitorAnalyticsView({
         </div>
       </div>
 
-      {/* Metrics Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="console-panel rounded-xl p-5">
+      {/* Unified 4-Column Hairline-Divided Telemetry Band */}
+      <div className="rounded-xl border border-border bg-card grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
+        <div className="p-5 border-r lg:border-r-0 border-border">
           <p className="text-xs font-medium text-muted-foreground">
             Availability ({selectedWindow})
           </p>
@@ -113,7 +114,7 @@ export function MonitorAnalyticsView({
           ) : null}
         </div>
 
-        <div className="console-panel rounded-xl p-5">
+        <div className="p-5">
           <p className="text-xs font-medium text-muted-foreground">
             Monitoring Coverage
           </p>
@@ -121,9 +122,11 @@ export function MonitorAnalyticsView({
             {formatPercent(metrics.coveragePercent)}
           </p>
           <div className="mt-2 h-1.5 w-full rounded-full bg-muted overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-all duration-300"
-              style={{ width: `${coverageBarWidth}%` }}
+            <motion.div
+              initial={false}
+              animate={{ width: `${coverageBarWidth}%` }}
+              transition={{ duration: 0.35, ease: CONSOLE_EASE }}
+              className="h-full rounded-full bg-accent"
             />
           </div>
           <p className="mt-1.5 text-xs text-muted-foreground font-mono tabular-nums">
@@ -132,11 +135,11 @@ export function MonitorAnalyticsView({
           </p>
         </div>
 
-        <div className="console-panel rounded-xl p-5">
+        <div className="p-5 border-r lg:border-r-0 border-border">
           <p className="text-xs font-medium text-muted-foreground">
             Average Latency
           </p>
-          <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-primary">
+          <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-accent">
             {formatLatency(metrics.averageResponseTimeMs)}
           </p>
           <p className="mt-1.5 text-xs text-muted-foreground font-mono tabular-nums">
@@ -145,7 +148,7 @@ export function MonitorAnalyticsView({
           </p>
         </div>
 
-        <div className="console-panel rounded-xl p-5">
+        <div className="p-5">
           <p className="text-xs font-medium text-muted-foreground">
             Latest Response
           </p>
@@ -163,7 +166,8 @@ export function MonitorAnalyticsView({
         <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
           <div>
             <h3 className="font-display text-base font-semibold text-foreground">
-              Response Time Telemetry ({ANALYTICS_WINDOWS[selectedWindow].label})
+              Response Time Telemetry ({ANALYTICS_WINDOWS[selectedWindow].label}
+              )
             </h3>
             <p className="text-xs text-muted-foreground mt-0.5">
               Hover chart points or check segments for exact latency &amp; HTTP
@@ -182,7 +186,7 @@ export function MonitorAnalyticsView({
 
       {/* Recent Check History Table */}
       <div className="console-panel rounded-xl overflow-hidden">
-        <div className="border-b border-border px-5 py-4 flex items-center justify-between bg-card-elevated/40">
+        <div className="border-b border-border px-5 py-4 flex items-center justify-between bg-card-elevated/60">
           <h3 className="font-display text-sm font-semibold text-foreground">
             Recent Check History
           </h3>
@@ -221,7 +225,7 @@ export function MonitorAnalyticsView({
                   return (
                     <tr
                       key={check.id}
-                      className="hover:bg-primary/[0.04] transition-colors"
+                      className="hover:bg-muted/45 transition-colors"
                     >
                       <td className="px-5 py-3 font-mono tabular-nums text-foreground whitespace-nowrap">
                         <LocalTimestamp iso={check.completed_at} mode="full" />

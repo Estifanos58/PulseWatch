@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
   AlertOctagon,
+  ChevronRight,
   FolderKanban,
   Menu,
   Radar,
@@ -14,7 +15,11 @@ import {
   Settings,
   X,
 } from "lucide-react";
-import { ConsoleMotionRoot } from "@/components/shared/console-motion";
+import {
+  CONSOLE_EASE,
+  ConsoleMotionRoot,
+  ConsolePageMotion,
+} from "@/components/shared/console-motion";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 import { cn } from "@/lib/utils";
 
@@ -39,12 +44,12 @@ interface DashboardShellProps {
 }
 
 function resolveSectionLabel(pathname: string): string {
-  if (pathname === "/dashboard") return "Operations Overview";
-  if (pathname.startsWith("/projects")) return "Projects & Monitors";
-  if (pathname.startsWith("/deployments")) return "Deployment Intelligence";
-  if (pathname.startsWith("/incidents")) return "Incident Response";
-  if (pathname.startsWith("/settings")) return "Settings & Operations";
-  return "PulseWatch";
+  if (pathname === "/dashboard") return "Overview";
+  if (pathname.startsWith("/projects")) return "Projects";
+  if (pathname.startsWith("/deployments")) return "Deployments";
+  if (pathname.startsWith("/incidents")) return "Incidents";
+  if (pathname.startsWith("/settings")) return "Settings";
+  return "Overview";
 }
 
 export function DashboardShell({
@@ -71,7 +76,7 @@ export function DashboardShell({
             onClick={() => setMobileMenuOpen(false)}
             className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-primary/35 bg-primary/10 text-primary transition-colors group-hover:border-primary/60">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-muted text-foreground transition-colors group-hover:border-foreground/30">
               <Radar className="h-4 w-4" aria-hidden="true" />
             </span>
             <span className="font-display text-base font-bold tracking-tight text-foreground">
@@ -88,7 +93,7 @@ export function DashboardShell({
           </button>
         </div>
 
-        <nav className="space-y-1 p-3.5" aria-label="Main navigation">
+        <nav className="space-y-0.5 p-3" aria-label="Main navigation">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = isNavActive(item.href);
@@ -98,7 +103,7 @@ export function DashboardShell({
                 href={item.href}
                 onClick={() => setMobileMenuOpen(false)}
                 className={cn(
-                  "relative flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors duration-150 whitespace-nowrap",
+                  "relative flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-150 whitespace-nowrap",
                   active
                     ? "text-foreground"
                     : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
@@ -113,10 +118,10 @@ export function DashboardShell({
                     }
                     transition={{
                       type: "spring",
-                      stiffness: 420,
-                      damping: 34,
+                      stiffness: 460,
+                      damping: 36,
                     }}
-                    className="absolute inset-0 rounded-lg border border-primary/30 bg-primary/10 dark:bg-primary/12"
+                    className="absolute inset-0 rounded-lg bg-muted border border-border"
                     aria-hidden="true"
                   />
                 ) : null}
@@ -124,7 +129,7 @@ export function DashboardShell({
                   <Icon
                     className={cn(
                       "h-4 w-4 shrink-0 transition-colors",
-                      active ? "text-primary" : "text-muted-foreground"
+                      active ? "text-foreground" : "text-muted-foreground"
                     )}
                     aria-hidden="true"
                   />
@@ -141,9 +146,9 @@ export function DashboardShell({
         </nav>
       </div>
 
-      <div className="border-t border-border p-3.5 space-y-2.5">
+      <div className="border-t border-border p-3 space-y-2.5">
         <div className="px-2.5 py-1">
-          <p className="text-xs text-muted-foreground">Operations Console</p>
+          <p className="text-[11px] text-muted-foreground">Owner Account</p>
           <p className="truncate text-xs font-medium text-foreground mt-0.5 font-mono">
             {ownerEmail}
           </p>
@@ -156,8 +161,8 @@ export function DashboardShell({
   return (
     <ConsoleMotionRoot>
       <div className="min-h-screen text-foreground flex">
-        {/* Desktop Command Sidebar (256px) */}
-        <aside className="hidden lg:block w-64 shrink-0 border-r border-border bg-card/85 backdrop-blur-md sticky top-0 h-screen">
+        {/* Desktop Workspace Sidebar (248px) */}
+        <aside className="hidden lg:block w-[248px] shrink-0 border-r border-border bg-card sticky top-0 h-screen">
           {renderSidebarNav(false)}
         </aside>
 
@@ -169,16 +174,16 @@ export function DashboardShell({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.16 }}
-                className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm"
+                transition={{ duration: 0.16, ease: CONSOLE_EASE }}
+                className="fixed inset-0 bg-black/60 backdrop-blur-sm"
                 onClick={() => setMobileMenuOpen(false)}
               />
               <motion.aside
-                initial={{ x: -264 }}
+                initial={{ x: -256 }}
                 animate={{ x: 0 }}
-                exit={{ x: -264 }}
-                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                className="relative z-10 w-64 max-w-[82vw] bg-card border-r border-border h-full shadow-2xl"
+                exit={{ x: -256 }}
+                transition={{ duration: 0.2, ease: CONSOLE_EASE }}
+                className="relative z-10 w-[248px] max-w-[82vw] bg-card border-r border-border h-full shadow-2xl"
               >
                 {renderSidebarNav(true)}
               </motion.aside>
@@ -186,10 +191,10 @@ export function DashboardShell({
           ) : null}
         </AnimatePresence>
 
-        {/* Main Command Viewport */}
+        {/* Main Workspace Viewport */}
         <div className="flex-1 min-w-0 flex flex-col">
-          {/* Unified Contextual Top Bar */}
-          <header className="flex h-14 items-center justify-between gap-4 border-b border-border bg-card/75 backdrop-blur-md px-4 sm:px-6 lg:px-8 sticky top-0 z-30">
+          {/* Top Breadcrumb Bar */}
+          <header className="flex h-14 items-center justify-between gap-8 border-b border-border bg-background/85 backdrop-blur-md px-4 sm:px-6 lg:px-10 sticky top-0 z-30">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
@@ -203,15 +208,27 @@ export function DashboardShell({
                 href="/dashboard"
                 className="lg:hidden inline-flex items-center gap-2 font-display text-base font-bold tracking-tight text-foreground whitespace-nowrap shrink-0"
               >
-                <Radar className="h-4 w-4 text-primary" aria-hidden="true" />
+                <Radar className="h-4 w-4 text-foreground" aria-hidden="true" />
                 <span>PulseWatch</span>
               </Link>
-              <span className="hidden lg:inline-block text-xs font-medium text-muted-foreground truncate">
-                {sectionLabel}
-              </span>
+              <nav
+                aria-label="Workspace breadcrumb"
+                className="hidden lg:flex items-center gap-2 text-xs text-muted-foreground whitespace-nowrap shrink-0"
+              >
+                <Link
+                  href="/dashboard"
+                  className="hover:text-foreground transition-colors"
+                >
+                  PulseWatch
+                </Link>
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="font-medium text-foreground">
+                  {sectionLabel}
+                </span>
+              </nav>
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-4 shrink-0">
               {openIncidentCount > 0 ? (
                 <Link
                   href="/incidents"
@@ -225,15 +242,10 @@ export function DashboardShell({
             </div>
           </header>
 
-          <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-            <motion.div
-              key={pathname}
-              initial={false}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            >
+          <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10">
+            <ConsolePageMotion routeKey={pathname}>
               {children}
-            </motion.div>
+            </ConsolePageMotion>
           </main>
         </div>
       </div>

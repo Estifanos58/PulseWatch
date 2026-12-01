@@ -103,8 +103,7 @@ export function MaintenanceSection({
       return;
     }
 
-    const tz =
-      Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
     const res = await createMaintenanceWindowAction({
       project_id: projectId,
@@ -147,11 +146,11 @@ export function MaintenanceSection({
 
   return (
     <section className="console-panel rounded-xl overflow-hidden">
-      <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="font-display text-sm font-semibold text-foreground flex items-center gap-2">
             <CalendarClock
-              className="h-4 w-4 text-primary"
+              className="h-4 w-4 text-muted-foreground"
               aria-hidden="true"
             />
             <span>Scheduled Maintenance Windows</span>
@@ -248,7 +247,7 @@ export function MaintenanceSection({
               </div>
 
               {scope === "monitors" ? (
-                <div className="space-y-2 rounded-lg border border-border bg-background/60 p-3">
+                <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
                   <p className="text-xs font-medium text-foreground">
                     Select Monitors Covered
                   </p>
@@ -281,7 +280,7 @@ export function MaintenanceSection({
                 />
               </div>
 
-              <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-3.5 py-2.5">
+              <div className="flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
                 <div className="pr-3">
                   <Label htmlFor="maint-suppress" className="text-xs font-medium">
                     Suppress Outage Email Alerts
@@ -324,7 +323,7 @@ export function MaintenanceSection({
           {visibleWindows.map((mw) => (
             <div
               key={mw.id}
-              className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+              className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs hover:bg-muted/35 transition-colors"
             >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -335,7 +334,7 @@ export function MaintenanceSection({
                     className={
                       mw.state === "active"
                         ? "font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400 uppercase"
-                        : "font-mono text-[11px] text-sky-600 dark:text-sky-400 uppercase"
+                        : "font-mono text-[11px] font-semibold text-accent uppercase"
                     }
                   >
                     {mw.state}

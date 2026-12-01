@@ -58,15 +58,15 @@ export default async function ProjectDetailPage({
 
   return (
     <div className="space-y-8">
-      {/* Breadcrumb & Command Header */}
-      <section className="console-panel rounded-xl p-6 space-y-4">
+      {/* Unboxed Breadcrumb & Command Header */}
+      <header className="border-b border-border pb-6 space-y-4">
         <nav
           aria-label="Breadcrumb"
           className="flex items-center gap-1.5 text-xs text-muted-foreground"
         >
           <Link
             href="/projects"
-            className="hover:text-primary transition-colors"
+            className="hover:text-accent transition-colors"
           >
             Projects
           </Link>
@@ -141,7 +141,7 @@ export default async function ProjectDetailPage({
             <ProjectActionsBar project={project} redirectAfterDelete />
           </div>
         </div>
-      </section>
+      </header>
 
       {/* Monitors Table */}
       <section className="space-y-3">
@@ -181,7 +181,7 @@ export default async function ProjectDetailPage({
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-border bg-card-elevated/40 text-muted-foreground">
+                  <tr className="border-b border-border bg-card-elevated/60 text-muted-foreground">
                     <th className="px-5 py-3 font-medium">Component</th>
                     <th className="px-4 py-3 font-medium">Status</th>
                     <th className="px-4 py-3 font-medium text-right">
@@ -204,12 +204,12 @@ export default async function ProjectDetailPage({
                     return (
                       <tr
                         key={monitor.id}
-                        className="hover:bg-primary/[0.04] transition-colors"
+                        className="hover:bg-muted/45 transition-colors"
                       >
                         <td className="px-5 py-4">
                           <Link
                             href={`/projects/${project.id}/monitors/${monitor.id}`}
-                            className="text-sm font-semibold text-foreground hover:text-primary transition-colors"
+                            className="text-sm font-semibold text-foreground hover:text-accent transition-colors"
                           >
                             {monitor.name}
                           </Link>
@@ -277,10 +277,13 @@ export default async function ProjectDetailPage({
 
       {/* Deployment History & Provider Integrations */}
       <section className="console-panel rounded-xl overflow-hidden">
-        <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h2 className="font-display text-sm font-semibold text-foreground flex items-center gap-2">
-              <Rocket className="h-4 w-4 text-primary" aria-hidden="true" />
+              <Rocket
+                className="h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
               <span>Deployment History &amp; Provider Integrations</span>
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
@@ -309,7 +312,7 @@ export default async function ProjectDetailPage({
             />
             <Link
               href="/deployments"
-              className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-accent hover:underline whitespace-nowrap"
             >
               All Deployments
             </Link>
@@ -339,7 +342,7 @@ export default async function ProjectDetailPage({
                 {deployments.slice(0, 12).map((dep) => (
                   <tr
                     key={dep.id}
-                    className="hover:bg-primary/[0.04] transition-colors"
+                    className="hover:bg-muted/45 transition-colors"
                   >
                     <td className="px-5 py-3">
                       <span className="font-medium text-foreground">
@@ -390,7 +393,7 @@ export default async function ProjectDetailPage({
                             href={dep.deployment_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-primary hover:underline inline-flex items-center gap-1"
+                            className="text-accent hover:underline inline-flex items-center gap-1 font-medium"
                           >
                             <span>App</span>
                             <ExternalLink className="h-3 w-3" />
@@ -427,7 +430,7 @@ export default async function ProjectDetailPage({
       {/* Project Incidents & Recent Checks Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="console-panel rounded-xl overflow-hidden">
-          <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex items-center justify-between">
+          <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-foreground">
               Recent Incidents
             </h2>
@@ -446,7 +449,7 @@ export default async function ProjectDetailPage({
                 <Link
                   key={inc.id}
                   href={`/incidents/${inc.id}`}
-                  className="block px-5 py-3.5 hover:bg-primary/[0.04] transition-colors"
+                  className="block px-5 py-3.5 hover:bg-muted/45 transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-foreground">
@@ -486,7 +489,7 @@ export default async function ProjectDetailPage({
         </section>
 
         <section className="console-panel rounded-xl overflow-hidden">
-          <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex items-center justify-between">
+          <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-foreground">
               Latest Checks (24h)
             </h2>
@@ -511,7 +514,7 @@ export default async function ProjectDetailPage({
                 return (
                   <div
                     key={check.id}
-                    className="flex items-center justify-between gap-3 px-5 py-3 text-xs hover:bg-primary/[0.04] transition-colors"
+                    className="flex items-center justify-between gap-3 px-5 py-3 text-xs hover:bg-muted/45 transition-colors"
                   >
                     <div className="min-w-0">
                       <span className="font-medium text-foreground">

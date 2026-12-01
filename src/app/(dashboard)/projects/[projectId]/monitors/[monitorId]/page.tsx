@@ -32,22 +32,22 @@ export default async function MonitorDetailPage({
 
   return (
     <div className="space-y-8">
-      {/* Breadcrumb & Telemetry Header */}
-      <section className="console-panel rounded-xl p-6 space-y-4">
+      {/* Unboxed Breadcrumb & Telemetry Header */}
+      <header className="border-b border-border pb-6 space-y-4">
         <nav
           aria-label="Breadcrumb"
           className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
         >
           <Link
             href="/projects"
-            className="hover:text-primary transition-colors"
+            className="hover:text-accent transition-colors"
           >
             Projects
           </Link>
           <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
           <Link
             href={`/projects/${project.id}`}
-            className="hover:text-primary transition-colors"
+            className="hover:text-accent transition-colors"
           >
             {project.name}
           </Link>
@@ -97,7 +97,7 @@ export default async function MonitorDetailPage({
             <MonitorControls monitor={monitor} redirectAfterDelete />
           </div>
         </div>
-      </section>
+      </header>
 
       {/* Explicit Stale Data Warning */}
       {monitor.is_stale && monitor.is_active ? (
@@ -122,27 +122,27 @@ export default async function MonitorDetailPage({
         </div>
       ) : null}
 
-      {/* Calibrated Configuration Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div className="console-panel rounded-xl px-4 py-3.5">
+      {/* Unified 6-Column Hairline Configuration Bar */}
+      <div className="rounded-xl border border-border bg-card grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y lg:divide-y-0 divide-x divide-border overflow-hidden">
+        <div className="px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Interval</p>
           <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.interval_seconds}s
           </p>
         </div>
-        <div className="console-panel rounded-xl px-4 py-3.5">
+        <div className="px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Timeout</p>
           <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.timeout_ms} ms
           </p>
         </div>
-        <div className="console-panel rounded-xl px-4 py-3.5">
+        <div className="px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Slow Threshold</p>
           <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.slow_threshold_ms} ms
           </p>
         </div>
-        <div className="console-panel rounded-xl px-4 py-3.5">
+        <div className="px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Expected HTTP</p>
           <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.expected_status_codes?.length
@@ -150,13 +150,13 @@ export default async function MonitorDetailPage({
               : "Any 2xx"}
           </p>
         </div>
-        <div className="console-panel rounded-xl px-4 py-3.5">
+        <div className="px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Down / Recovery</p>
           <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.failure_threshold} fail / {monitor.recovery_threshold} ok
           </p>
         </div>
-        <div className="console-panel rounded-xl px-4 py-3.5">
+        <div className="px-4 py-3.5">
           <p className="text-[11px] text-muted-foreground">Current Streak</p>
           <p className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-foreground">
             {monitor.consecutive_failures > 0
@@ -166,7 +166,7 @@ export default async function MonitorDetailPage({
         </div>
       </div>
 
-      {/* 24h / 7d / 30d Analytics + Glowing Chart + Check Ledger */}
+      {/* 24h / 7d / 30d Analytics + Chart + Check Ledger */}
       <MonitorAnalyticsView
         metricsByWindow={metricsByWindow}
         recentChecks={recentChecks}
@@ -175,7 +175,7 @@ export default async function MonitorDetailPage({
 
       {/* Monitor Incident History */}
       <section className="console-panel rounded-xl overflow-hidden">
-        <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex items-center justify-between">
+        <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex items-center justify-between">
           <h2 className="font-display text-sm font-semibold text-foreground">
             Incident History
           </h2>
@@ -194,7 +194,7 @@ export default async function MonitorDetailPage({
               <Link
                 key={inc.id}
                 href={`/incidents/${inc.id}`}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-4 hover:bg-primary/[0.04] transition-colors"
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-4 hover:bg-muted/45 transition-colors"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 text-xs">

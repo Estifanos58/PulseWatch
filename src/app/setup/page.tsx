@@ -173,7 +173,7 @@ export default async function SetupPage() {
             href="/"
             className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0"
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-primary/35 bg-primary/10 text-primary">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
               <Radar className="h-4 w-4" aria-hidden="true" />
             </span>
             <span className="font-display text-base font-bold tracking-tight text-foreground">
@@ -187,7 +187,7 @@ export default async function SetupPage() {
             health.database.status === "connected" ? (
               <Link
                 href="/dashboard"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-all whitespace-nowrap shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
               >
                 <span>Open Dashboard</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -202,7 +202,7 @@ export default async function SetupPage() {
         <section className="console-panel rounded-xl p-6 sm:p-8 space-y-6">
           <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
             <div className="max-w-2xl">
-              <p className="text-xs font-medium text-primary">
+              <p className="text-xs font-medium text-accent">
                 Infrastructure Preflight Console
               </p>
               <h1 className="mt-2 font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground text-balance">
@@ -236,7 +236,7 @@ export default async function SetupPage() {
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">Readiness</p>
-                <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-primary">
+                <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-accent">
                   {progressPercent}
                   <span className="text-sm text-muted-foreground ml-0.5">%</span>
                 </p>
@@ -264,7 +264,7 @@ export default async function SetupPage() {
               aria-label="Infrastructure setup readiness"
             >
               <div
-                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-all duration-300"
+                className="h-full rounded-full bg-accent transition-all duration-300"
                 style={{ width: `${Math.max(progressPercent, 3)}%` }}
               />
             </div>
@@ -283,7 +283,7 @@ export default async function SetupPage() {
               </div>
               <Link
                 href="/dashboard"
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 whitespace-nowrap shrink-0"
               >
                 <span>Open Dashboard</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -331,7 +331,7 @@ export default async function SetupPage() {
           ) : (
             <div className="rounded-lg border border-border bg-muted/40 p-4 flex items-start gap-3 text-xs text-muted-foreground">
               <Database
-                className="h-4 w-4 text-primary shrink-0 mt-0.5"
+                className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5"
                 aria-hidden="true"
               />
               <span>
@@ -426,7 +426,7 @@ export default async function SetupPage() {
               <div className="border-b border-border px-5 py-4 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Activity
-                    className="h-4 w-4 text-primary shrink-0"
+                    className="h-4 w-4 text-muted-foreground shrink-0"
                     aria-hidden="true"
                   />
                   <h2 className="font-display text-base font-semibold text-foreground">
@@ -474,7 +474,7 @@ export default async function SetupPage() {
             <section className="console-panel rounded-xl p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <Terminal
-                  className="h-4 w-4 text-primary shrink-0"
+                  className="h-4 w-4 text-muted-foreground shrink-0"
                   aria-hidden="true"
                 />
                 <h2 className="font-display text-base font-semibold text-foreground">
@@ -536,7 +536,7 @@ export default async function SetupPage() {
               Public Status API:{" "}
               <Link
                 href="/api/public/v1/status"
-                className="font-mono text-primary hover:underline"
+                className="font-mono text-accent hover:underline"
               >
                 /api/public/v1/status
               </Link>

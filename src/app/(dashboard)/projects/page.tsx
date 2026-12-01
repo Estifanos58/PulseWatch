@@ -25,7 +25,7 @@ export default async function ProjectsPage() {
 
   return (
     <div className="space-y-8">
-      <section className="console-panel rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <header className="border-b border-border pb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground text-balance">
             Projects
@@ -44,7 +44,7 @@ export default async function ProjectsPage() {
             </Button>
           }
         />
-      </section>
+      </header>
 
       {activeProjects.length === 0 ? (
         <div className="console-panel rounded-xl border-dashed p-12 text-center">
@@ -73,7 +73,7 @@ export default async function ProjectsPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-border bg-card-elevated/40 text-muted-foreground">
+                <tr className="border-b border-border bg-card-elevated/60 text-muted-foreground">
                   <th className="px-5 py-3 font-medium">Project</th>
                   <th className="px-4 py-3 font-medium">Environment</th>
                   <th className="px-4 py-3 font-medium">Status</th>
@@ -89,12 +89,12 @@ export default async function ProjectsPage() {
                 {activeProjects.map((project) => (
                   <tr
                     key={project.id}
-                    className="hover:bg-primary/[0.04] transition-colors"
+                    className="hover:bg-muted/45 transition-colors"
                   >
                     <td className="px-5 py-4">
                       <Link
                         href={`/projects/${project.id}`}
-                        className="font-display text-sm font-semibold text-foreground hover:text-primary transition-colors"
+                        className="font-display text-sm font-semibold text-foreground hover:text-accent transition-colors"
                       >
                         {project.name}
                       </Link>
@@ -147,10 +147,10 @@ export default async function ProjectsPage() {
                         <ProjectActionsBar project={project} />
                         <Link
                           href={`/projects/${project.id}`}
-                          className="text-primary hover:underline inline-flex items-center gap-1 font-medium whitespace-nowrap"
+                          className="group text-accent hover:underline inline-flex items-center gap-1 font-medium whitespace-nowrap"
                         >
                           <span>Open</span>
-                          <ArrowRight className="h-3.5 w-3.5" />
+                          <ArrowRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
                         </Link>
                       </div>
                     </td>

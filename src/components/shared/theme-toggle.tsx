@@ -25,9 +25,9 @@ export function ThemeToggle({ compact = false, className }: ThemeToggleProps) {
         title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
       >
         {theme === "dark" ? (
-          <Sun className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+          <Sun className="h-3.5 w-3.5 text-foreground transition-transform duration-200" aria-hidden="true" />
         ) : (
-          <Moon className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+          <Moon className="h-3.5 w-3.5 text-foreground transition-transform duration-200" aria-hidden="true" />
         )}
       </Button>
     );
@@ -44,12 +44,12 @@ export function ThemeToggle({ compact = false, className }: ThemeToggleProps) {
     >
       {theme === "dark" ? (
         <>
-          <Sun className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+          <Sun className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
           <span>Light Mode</span>
         </>
       ) : (
         <>
-          <Moon className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+          <Moon className="h-3.5 w-3.5 text-foreground" aria-hidden="true" />
           <span>Dark Mode</span>
         </>
       )}

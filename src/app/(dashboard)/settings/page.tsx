@@ -38,7 +38,7 @@ export default async function SettingsPage() {
 
   return (
     <div className="space-y-8">
-      <section className="console-panel rounded-xl p-6">
+      <header className="border-b border-border pb-6">
         <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground text-balance">
           Settings &amp; Operations
         </h1>
@@ -46,14 +46,17 @@ export default async function SettingsPage() {
           Alert preferences, platform self-monitoring diagnostics, scheduler
           history, and public API reference.
         </p>
-      </section>
+      </header>
 
-      {/* Platform Self-Monitoring Diagnostics */}
-      <section className="console-panel rounded-xl p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      {/* Platform Self-Monitoring Diagnostics (Single-Elevation Hairline Band) */}
+      <section className="console-panel rounded-xl overflow-hidden">
+        <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-semibold text-foreground flex items-center gap-2">
-              <Activity className="h-4 w-4 text-primary" aria-hidden="true" />
+              <Activity
+                className="h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
               <span>Operational Diagnostics (Owner-Only)</span>
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
@@ -64,7 +67,7 @@ export default async function SettingsPage() {
             </p>
           </div>
           <span
-            className={`font-mono text-xs font-semibold uppercase ${
+            className={`font-mono text-xs font-semibold uppercase shrink-0 ${
               health.status === "healthy"
                 ? "text-emerald-600 dark:text-emerald-400"
                 : "text-amber-600 dark:text-amber-400"
@@ -74,10 +77,10 @@ export default async function SettingsPage() {
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <div className="rounded-lg border border-border bg-background/60 p-3.5 space-y-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border text-xs">
+          <div className="p-5 space-y-1">
             <p className="text-muted-foreground">Database Connectivity</p>
-            <p className="font-mono font-semibold text-foreground capitalize">
+            <p className="font-mono text-sm font-semibold text-foreground capitalize">
               {health.database.status}
               {health.database.latencyMs !== null
                 ? ` · ${health.database.latencyMs}ms`
@@ -88,9 +91,9 @@ export default async function SettingsPage() {
             </p>
           </div>
 
-          <div className="rounded-lg border border-border bg-background/60 p-3.5 space-y-1">
+          <div className="p-5 space-y-1">
             <p className="text-muted-foreground">Scheduler &amp; Missed Runs</p>
-            <p className="font-mono font-semibold text-foreground capitalize">
+            <p className="font-mono text-sm font-semibold text-foreground capitalize">
               {health.scheduler.status}
             </p>
             <p className="text-[11px] font-mono text-muted-foreground">
@@ -99,9 +102,9 @@ export default async function SettingsPage() {
             </p>
           </div>
 
-          <div className="rounded-lg border border-border bg-background/60 p-3.5 space-y-1">
+          <div className="p-5 space-y-1">
             <p className="text-muted-foreground">Notification Outbox</p>
-            <p className="font-mono font-semibold text-foreground">
+            <p className="font-mono text-sm font-semibold text-foreground">
               {health.notifications.pendingCount} pending ·{" "}
               {health.notifications.failedCount} failed
             </p>
@@ -131,7 +134,7 @@ export default async function SettingsPage() {
           </p>
         </div>
 
-        <div className="rounded-lg border border-border bg-background/80 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="rounded-lg border border-border bg-muted/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <code className="font-mono text-xs text-foreground break-all">
             GET {baseUrl}/api/public/v1/status
           </code>
@@ -140,7 +143,7 @@ export default async function SettingsPage() {
             <Link
               href="/api/public/v1/status"
               target="_blank"
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline whitespace-nowrap shrink-0"
             >
               <span>Inspect JSON</span>
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -151,7 +154,7 @@ export default async function SettingsPage() {
 
       {/* Automated Scheduler History */}
       <section className="console-panel rounded-xl overflow-hidden">
-        <div className="border-b border-border bg-card-elevated/40 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
             <h2 className="font-display text-sm font-semibold text-foreground">
               Recent Monitoring Runs
@@ -214,7 +217,7 @@ export default async function SettingsPage() {
                   return (
                     <tr
                       key={run.id}
-                      className="hover:bg-primary/[0.04] transition-colors"
+                      className="hover:bg-muted/45 transition-colors"
                     >
                       <td className="px-5 py-3 font-mono tabular-nums text-foreground whitespace-nowrap">
                         <LocalTimestamp iso={run.started_at} mode="full" />

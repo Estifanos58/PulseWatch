@@ -1,3 +1,10 @@
+import {
+  CheckCircle2,
+  Clock,
+  Loader2,
+  MinusCircle,
+  XCircle,
+} from "lucide-react";
 import type {
   DeploymentEnvironment,
   DeploymentProvider,
@@ -7,32 +14,33 @@ import { cn } from "@/lib/utils";
 
 const STATUS_META: Record<
   DeploymentStatus,
-  { label: string; dot: string; text: string }
+  { label: string; text: string; icon: typeof CheckCircle2; spin?: boolean }
 > = {
   ready: {
     label: "Succeeded",
-    dot: "bg-emerald-500",
     text: "text-emerald-600 dark:text-emerald-400",
+    icon: CheckCircle2,
   },
   building: {
     label: "Running",
-    dot: "bg-sky-500 animate-pulse",
-    text: "text-sky-600 dark:text-sky-400",
+    text: "text-accent",
+    icon: Loader2,
+    spin: true,
   },
   queued: {
     label: "Queued",
-    dot: "bg-amber-500",
     text: "text-amber-600 dark:text-amber-400",
+    icon: Clock,
   },
   error: {
     label: "Failed",
-    dot: "bg-rose-500",
     text: "text-rose-600 dark:text-rose-400",
+    icon: XCircle,
   },
   canceled: {
     label: "Canceled",
-    dot: "bg-slate-400",
     text: "text-muted-foreground",
+    icon: MinusCircle,
   },
 };
 
@@ -44,6 +52,7 @@ export function DeploymentStatusIndicator({
   className?: string;
 }) {
   const meta = STATUS_META[status];
+  const Icon = meta.icon;
   return (
     <span
       className={cn(
@@ -52,8 +61,8 @@ export function DeploymentStatusIndicator({
         className
       )}
     >
-      <span
-        className={cn("h-2 w-2 rounded-full shrink-0", meta.dot)}
+      <Icon
+        className={cn("h-3.5 w-3.5 shrink-0", meta.spin && "animate-spin")}
         aria-hidden="true"
       />
       <span>{meta.label}</span>
