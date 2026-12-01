@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import {
   Activity,
@@ -17,6 +18,12 @@ import { getOperationalHealthSummary } from "@/server/health/status";
 import { isMissingSchemaError } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Environment & Infrastructure Setup",
+  description:
+    "Verify database connectivity, scheduled monitoring, and alert delivery readiness in the PulseWatch setup console.",
+};
 
 export default async function SetupPage() {
   const readiness = getEnvReadiness();

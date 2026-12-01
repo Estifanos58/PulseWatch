@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,12 @@ import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { getDashboardSummary } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Projects",
+  description:
+    "Manage monitored projects, component health endpoints, deployment bindings, and public status visibility.",
+};
 
 export default async function ProjectsPage() {
   const summary = await withSchemaSetupRedirect(() =>

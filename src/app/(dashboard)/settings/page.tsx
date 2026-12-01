@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { Activity, ExternalLink } from "lucide-react";
 import { CopyButton } from "@/components/shared/copy-button";
@@ -14,6 +15,12 @@ import {
 } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Settings & Operations",
+  description:
+    "Configure incident email preferences, review scheduler diagnostics, and inspect the public status API endpoint.",
+};
 
 export default async function SettingsPage() {
   const [owner, settings, recentRuns, health] = await withSchemaSetupRedirect(

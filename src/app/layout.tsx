@@ -1,17 +1,72 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Toaster } from "sonner";
 import { ThemeProvider } from "@/components/shared/theme-provider";
+import {
+  SITE_DESCRIPTION,
+  SITE_NAME,
+  SITE_TITLE,
+  buildWebApplicationJsonLd,
+  resolveSiteUrl,
+} from "@/lib/seo";
 import "./globals.css";
 
+const siteUrl = resolveSiteUrl();
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#fafafa" },
+    { media: "(prefers-color-scheme: dark)", color: "#09090b" },
+  ],
+};
+
 export const metadata: Metadata = {
-  title: "PulseWatch — Uptime & Availability Monitoring",
-  description:
-    "Private, single-owner uptime and availability monitoring platform built as a Next.js modular monolith with Supabase PostgreSQL, scheduled monitoring, Resend alerting, and a sanitized public status API.",
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: SITE_TITLE,
+    template: `%s | ${SITE_NAME}`,
+  },
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
+  keywords: [
+    "uptime monitoring",
+    "website availability monitoring",
+    "API health check monitor",
+    "response latency analytics",
+    "incident alerting",
+    "deployment tracking",
+    "status page API",
+    "PulseWatch",
+  ],
+  authors: [{ name: SITE_NAME }],
+  creator: SITE_NAME,
+  publisher: SITE_NAME,
+  category: "Developer Tools",
+  alternates: {
+    canonical: "./",
+  },
   openGraph: {
-    title: "PulseWatch — Uptime & Availability Monitoring",
-    description:
-      "Private, single-owner uptime and availability monitoring platform built as a Next.js modular monolith with Supabase PostgreSQL, scheduled monitoring, Resend alerting, and a sanitized public status API.",
     type: "website",
+    locale: "en_US",
+    url: "./",
+    siteName: SITE_NAME,
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
   },
 };
 
@@ -20,6 +75,8 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const jsonLd = buildWebApplicationJsonLd(siteUrl);
+
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
@@ -33,6 +90,10 @@ export default function RootLayout({
         <link
           href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
           rel="stylesheet"
+        />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
       </head>
       <body className="min-h-screen console-canvas text-foreground antialiased selection:bg-accent/25 selection:text-foreground">

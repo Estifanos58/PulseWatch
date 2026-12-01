@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import { formatIncidentDuration } from "@/lib/formatting";
@@ -5,6 +6,12 @@ import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { listIncidentsWithContext } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Incidents",
+  description:
+    "Inspect active outages, resolved incident durations, deployment correlations, and alert delivery history.",
+};
 
 export default async function IncidentsPage() {
   const incidents = await withSchemaSetupRedirect(() =>
