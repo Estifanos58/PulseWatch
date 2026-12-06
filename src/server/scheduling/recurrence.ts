@@ -216,7 +216,7 @@ export function getCurrentOrNextWindowForSchedule(
 export function buildSevenDayPreview(
   schedules: Array<
     SchedulableSleepFields & {
-      integration_label: string;
+      project_name: string;
       monitor_count: number;
     }
   >,
@@ -237,7 +237,7 @@ export function buildSevenDayPreview(
       items.push({
         schedule_id: schedule.id,
         schedule_name: schedule.name,
-        integration_label: schedule.integration_label,
+        project_name: schedule.project_name,
         mode: schedule.mode,
         recurrence: schedule.recurrence,
         timezone: schedule.timezone,

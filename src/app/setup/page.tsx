@@ -114,7 +114,7 @@ export default async function SetupPage() {
               ? "Not configured"
               : "Connection failed",
       detail: isSchemaMissing
-        ? "Supabase is reachable, but the public.projects table was not found in the schema cache. Apply all five SQL migrations in Step 03 inside your Supabase SQL Editor, then refresh this page."
+        ? "Supabase is reachable, but the public.projects table was not found in the schema cache. Apply all six SQL migrations in Step 03 inside your Supabase SQL Editor, then refresh this page."
         : (health.database.error ??
           "Live query against public.projects succeeded."),
     },
@@ -170,6 +170,7 @@ export default async function SetupPage() {
     "202611280003_hardening_rpc_analytics_rls.sql",
     "202611290004_deployments_maintenance_organization.sql",
     "202612060005_service_sleep_management.sql",
+    "202612060006_generalize_sleep_scheduling.sql",
   ];
 
   return (
@@ -305,7 +306,7 @@ export default async function SetupPage() {
                   Supabase credentials are configured, but the PulseWatch tables
                   have not been created yet ({" "}
                   <code className="font-mono text-xs">public.projects</code> not
-                  found in schema cache). Run the five SQL migrations in Step 03
+                  found in schema cache). Run the six SQL migrations in Step 03
                   inside your Supabase SQL Editor, then refresh to unlock the
                   dashboard.
                 </span>
@@ -491,7 +492,7 @@ export default async function SetupPage() {
               </div>
 
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Apply all five PostgreSQL migrations in order inside your
+                Apply all six PostgreSQL migrations in order inside your
                 Supabase SQL Editor or CLI:
               </p>
 

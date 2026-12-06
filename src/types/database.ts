@@ -203,7 +203,7 @@ export interface SleepCoordinatorSettingsRecord {
 
 export interface ServiceSleepScheduleRecord {
   id: string;
-  deployment_integration_id: string;
+  deployment_integration_id: string | null;
   project_id: string;
   name: string;
   is_enabled: boolean;
@@ -240,7 +240,7 @@ export interface ServiceSleepScheduleMonitorRecord {
 export interface ServiceSleepOccurrenceRecord {
   id: string;
   schedule_id: string;
-  deployment_integration_id: string;
+  deployment_integration_id: string | null;
   project_id: string;
   monitor_ids: string[];
   idempotency_key: string;

@@ -5,6 +5,7 @@ import type {
   DeploymentStatus,
   MonitorStatus,
   MonitorType,
+  ProjectEnvironment,
 } from "@/lib/constants/monitoring";
 import type {
   DeploymentIntegrationRecord,
@@ -123,8 +124,7 @@ export interface StaleMonitorAlert {
 export interface SleepScheduleWithContext extends ServiceSleepScheduleRecord {
   project_name: string;
   project_slug: string;
-  integration_label: string;
-  provider_service_id: string;
+  project_environment: ProjectEnvironment;
   monitor_ids: string[];
   monitors: Array<{
     id: string;
@@ -138,7 +138,7 @@ export interface SleepScheduleWithContext extends ServiceSleepScheduleRecord {
 export interface SleepPreviewOccurrence {
   schedule_id: string;
   schedule_name: string;
-  integration_label: string;
+  project_name: string;
   mode: ServiceSleepScheduleRecord["mode"];
   recurrence: ServiceSleepScheduleRecord["recurrence"];
   timezone: string;
@@ -162,13 +162,13 @@ export interface SleepConflictWarning {
 export interface SleepLifecycleEventWithContext
   extends ServiceSleepLifecycleEventRecord {
   schedule_name: string;
-  integration_label: string;
+  project_name: string;
 }
 
 export interface SleepOccurrenceWithContext
   extends ServiceSleepOccurrenceRecord {
   schedule_name: string;
-  integration_label: string;
+  project_name: string;
 }
 
 export interface SchedulingOverviewData {
@@ -178,10 +178,11 @@ export interface SchedulingOverviewData {
   conflictWarnings: SleepConflictWarning[];
   recentOccurrences: SleepOccurrenceWithContext[];
   lifecycleEvents: SleepLifecycleEventWithContext[];
-  renderIntegrations: DeploymentIntegrationWithProject[];
   monitorsByProject: Array<{
     project_id: string;
     project_name: string;
+    project_slug: string;
+    environment: ProjectEnvironment;
     monitors: Array<{
       id: string;
       name: string;

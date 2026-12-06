@@ -132,7 +132,7 @@ export function CoordinatorSettingsDialog({
           <DialogTitle>Global Sleep Coordinator Settings</DialogTitle>
           <DialogDescription>
             Control concurrency ceilings, automatic nighttime quiet hours, and
-            warm-up grace defaults across all scheduled Render services.
+            warm-up grace defaults across all scheduled services.
           </DialogDescription>
         </DialogHeader>
 

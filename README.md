@@ -20,6 +20,7 @@ Authoritative architecture and product specifications live in:
   - Bind one or more Vercel projects (`prj_...`) and/or Render services (`srv-...`) to any PulseWatch project
   - Monotonic status progression safe against out-of-order updates, full deployment dashboard (`/deployments`), and timing correlation on incident detail pages
 - **Scheduled Maintenance Windows**: Project-wide or monitor-specific maintenance windows suppress outage email alerts while continuing honest health check execution and status recording
+- **Scheduled Service Sleep Management**: Provider-independent quiet-hour schedules target any PulseWatch project and selected frontend, backend, or health monitors across any hosting platform (no provider OAuth or API keys required), coordinating concurrency limits (`max_concurrent_sleeping = 1` default), automatic nighttime slots, warm-up grace windows, and coverage denominator exclusions
 - **Email Alerts**: Resend SDK with a transactional outbox, idempotency keys, exponential retry backoff, checked outbox status updates, stuck-item visibility, deployment failure/release alerts, and a live test-email action
 - **Public Status API**: `GET /api/public/v1/status` exposing only explicitly published projects and components (status, 24h & 30d availability, 24h & 30d monitoring coverage, `dataCompleteness`, average latency, last checked timestamp — never URLs, credentials, or raw errors)
 - **Operational Health Probes**:
@@ -72,6 +73,8 @@ Execute the sequential SQL migrations in order in the Supabase SQL Editor (or vi
 2. `supabase/migrations/202611280002_rpc_and_rls.sql`
 3. `supabase/migrations/202611280003_hardening_rpc_analytics_rls.sql`
 4. `supabase/migrations/202611290004_deployments_maintenance_organization.sql`
+5. `supabase/migrations/202612060005_service_sleep_management.sql`
+6. `supabase/migrations/202612060006_generalize_sleep_scheduling.sql`
 
 Then configure your single-owner account in **Supabase Auth → Users** using the exact email configured in `OWNER_EMAIL`, ensure the account email is confirmed, and disable public sign-ups in **Supabase Auth → Providers / Settings**.
 

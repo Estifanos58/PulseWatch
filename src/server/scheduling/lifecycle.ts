@@ -527,7 +527,7 @@ export async function processServiceSleepLifecycle(params: {
           .upsert(
             {
               schedule_id: action.scheduleId,
-              deployment_integration_id: scheduleMeta.deployment_integration_id,
+              deployment_integration_id: scheduleMeta.deployment_integration_id ?? null,
               project_id: scheduleMeta.project_id,
               monitor_ids: scheduleMonitors,
               idempotency_key: action.window.idempotencyKey,
@@ -589,7 +589,7 @@ export async function processServiceSleepLifecycle(params: {
           .upsert(
             {
               schedule_id: action.scheduleId,
-              deployment_integration_id: scheduleMeta.deployment_integration_id,
+              deployment_integration_id: scheduleMeta.deployment_integration_id ?? null,
               project_id: scheduleMeta.project_id,
               monitor_ids: scheduleMonitors,
               idempotency_key: action.window.idempotencyKey,

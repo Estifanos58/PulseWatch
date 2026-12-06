@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Scheduled Service Sleep",
   description:
-    "Manage coordinated idle sleep schedules for Render services to pause monitoring checks and prevent false outage incidents.",
+    "Manage coordinated idle sleep schedules for monitored frontend, backend, and API services to pause health checks and prevent false outage incidents.",
 };
 
 export default async function SchedulingPage() {

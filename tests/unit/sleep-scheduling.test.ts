@@ -29,9 +29,9 @@ function makeSchedule(
 ): PureLifecycleScheduleInput {
   return {
     id: "sched-1",
-    deployment_integration_id: "11111111-1111-4111-8111-111111111111",
+    deployment_integration_id: null,
     project_id: "22222222-2222-4222-8222-222222222222",
-    name: "Render API Nightly Sleep",
+    name: "Core API Nightly Sleep",
     mode: "automatic",
     recurrence: "daily",
     timezone: "UTC",
@@ -61,7 +61,7 @@ function makeSchedule(
 }
 
 describe("Scheduled Service Sleep Management — Validation, Recurrence & Coordinator", () => {
-  it("validates coordinator and schedule schemas with strict mode/recurrence invariants", () => {
+  it("validates coordinator and provider-independent project/monitor schedule schemas", () => {
     const validCoord = sleepCoordinatorSettingsSchema.safeParse({
       max_concurrent_sleeping: 1,
       quiet_hours_start_minute: 23 * 60,
@@ -80,8 +80,36 @@ describe("Scheduled Service Sleep Management — Validation, Recurrence & Coordi
     });
     expect(invalidTz.success).toBe(false);
 
+    // Valid schedule targeting project_id + monitor_ids with NO deployment_integration_id
+    const validProjectSchedule = serviceSleepScheduleInputSchema.safeParse({
+      project_id: "22222222-2222-4222-8222-222222222222",
+      name: "Cross-Provider API & Web Sleep",
+      mode: "automatic",
+      recurrence: "daily",
+      timezone: "UTC",
+      duration_minutes: 240,
+      monitor_ids: [
+        "33333333-3333-4333-8333-333333333333",
+        "44444444-4444-4444-8444-444444444444",
+      ],
+    });
+    expect(validProjectSchedule.success).toBe(true);
+    if (validProjectSchedule.success) {
+      expect(validProjectSchedule.data.deployment_integration_id).toBeNull();
+    }
+
+    const missingProject = serviceSleepScheduleInputSchema.safeParse({
+      name: "Missing Project",
+      mode: "automatic",
+      recurrence: "daily",
+      timezone: "UTC",
+      duration_minutes: 240,
+      monitor_ids: ["33333333-3333-4333-8333-333333333333"],
+    });
+    expect(missingProject.success).toBe(false);
+
     const missingDays = serviceSleepScheduleInputSchema.safeParse({
-      deployment_integration_id: "11111111-1111-4111-8111-111111111111",
+      project_id: "22222222-2222-4222-8222-222222222222",
       name: "Weekly API Sleep",
       mode: "automatic",
       recurrence: "weekly",
@@ -93,7 +121,7 @@ describe("Scheduled Service Sleep Management — Validation, Recurrence & Coordi
     expect(missingDays.success).toBe(false);
 
     const customMissingTime = serviceSleepScheduleInputSchema.safeParse({
-      deployment_integration_id: "11111111-1111-4111-8111-111111111111",
+      project_id: "22222222-2222-4222-8222-222222222222",
       name: "Custom API Sleep",
       mode: "custom",
       recurrence: "daily",

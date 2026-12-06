@@ -315,9 +315,13 @@ export type SleepCoordinatorSettingsInput = z.infer<
 
 export const serviceSleepScheduleInputSchema = z
   .object({
+    project_id: z.string().uuid("Select a valid project"),
     deployment_integration_id: z
       .string()
-      .uuid("Select a valid Render deployment integration"),
+      .uuid()
+      .nullable()
+      .optional()
+      .default(null),
     name: z
       .string()
       .trim()
@@ -372,7 +376,7 @@ export const serviceSleepScheduleInputSchema = z
       .default(SLEEP_DEFAULTS.DEFAULT_WARMUP_GRACE_SECONDS),
     monitor_ids: z
       .array(z.string().uuid("Invalid monitor ID"))
-      .min(1, "Select at least one monitor associated with this Render service")
+      .min(1, "Select at least one monitor to pause during scheduled sleep")
       .transform((ids) => Array.from(new Set(ids))),
     is_enabled: z.boolean().default(true),
   })

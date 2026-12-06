@@ -13,7 +13,7 @@ import { getCurrentOrNextWindowForSchedule } from "@/server/scheduling/recurrenc
 import { getDefaultCoordinatorSettings } from "@/server/scheduling/repository";
 import { sanitizeErrorMessage } from "@/server/security/sanitize";
 import type {
-  DeploymentIntegrationRecord,
+  ProjectRecord,
   ServiceSleepOccurrenceRecord,
   ServiceSleepScheduleRecord,
   SleepCoordinatorSettingsRecord,
@@ -165,30 +165,29 @@ export async function createSleepScheduleAction(
 
     const admin = createSupabaseServiceClient();
 
-    // Enforce Render-only selection without external API tokens/OAuth
-    const { data: integrationRow, error: intError } = await admin
-      .from("deployment_integrations")
-      .select("*")
-      .eq("id", parsed.data.deployment_integration_id)
+    // Verify selected project exists and is not archived (completely provider-independent)
+    const { data: projectRow, error: projError } = await admin
+      .from("projects")
+      .select("id, name, archived_at")
+      .eq("id", parsed.data.project_id)
       .single();
 
-    if (intError || !integrationRow) {
+    if (projError || !projectRow) {
       return {
         ok: false,
-        error: "Selected Render deployment integration was not found.",
+        error: "Selected project was not found.",
       };
     }
 
-    const integration = integrationRow as DeploymentIntegrationRecord;
-    if (integration.provider !== "render") {
+    const project = projectRow as Pick<ProjectRecord, "id" | "name" | "archived_at">;
+    if (project.archived_at) {
       return {
         ok: false,
-        error:
-          "Scheduled Service Sleep Management supports Render services connected through Deployment Integrations.",
+        error: "Archived projects cannot be scheduled for service sleep.",
       };
     }
 
-    // Verify all selected monitors exist and belong to the integration's project
+    // Verify all selected monitors exist and belong strictly to the selected project
     const { data: monitorRows, error: monError } = await admin
       .from("monitors")
       .select("id, project_id")
@@ -207,21 +206,21 @@ export async function createSleepScheduleAction(
 
     const wrongProjectMonitor = (
       monitorRows as Array<{ id: string; project_id: string }>
-    ).find((m) => m.project_id !== integration.project_id);
+    ).find((m) => m.project_id !== project.id);
 
     if (wrongProjectMonitor) {
       return {
         ok: false,
         error:
-          "All associated monitors must belong to the same project as the selected Render service.",
+          "All associated monitors must belong to the selected project.",
       };
     }
 
     const { data: created, error: createError } = await admin
       .from("service_sleep_schedules")
       .insert({
-        deployment_integration_id: integration.id,
-        project_id: integration.project_id,
+        deployment_integration_id: null,
+        project_id: project.id,
         name: parsed.data.name,
         mode: parsed.data.mode,
         recurrence: parsed.data.recurrence,
@@ -267,9 +266,9 @@ export async function createSleepScheduleAction(
 
     await admin.from("service_sleep_lifecycle_events").insert({
       schedule_id: schedule.id,
-      project_id: integration.project_id,
+      project_id: project.id,
       event_type: "schedule_created",
-      summary: `Created ${schedule.mode} ${schedule.recurrence} sleep schedule "${schedule.name}" (${Math.round((schedule.duration_minutes / 60) * 10) / 10}h) covering ${parsed.data.monitor_ids.length} monitor(s).`,
+      summary: `Created ${schedule.mode} ${schedule.recurrence} sleep schedule "${schedule.name}" (${Math.round((schedule.duration_minutes / 60) * 10) / 10}h) covering ${parsed.data.monitor_ids.length} monitor(s) in ${project.name}.`,
       details: {
         actor_type: "owner",
         monitor_count: parsed.data.monitor_ids.length,
@@ -282,7 +281,7 @@ export async function createSleepScheduleAction(
       .eq("id", schedule.id)
       .single();
 
-    revalidateSchedulingPaths(integration.project_id);
+    revalidateSchedulingPaths(project.id);
     return { ok: true, data: (refreshed ?? schedule) as ServiceSleepScheduleRecord };
   } catch (err) {
     return { ok: false, error: sanitizeErrorMessage(err) };
@@ -315,21 +314,23 @@ export async function updateSleepScheduleAction(
       return { ok: false, error: "Sleep schedule not found." };
     }
 
-    const { data: integrationRow, error: intError } = await admin
-      .from("deployment_integrations")
-      .select("*")
-      .eq("id", parsed.data.deployment_integration_id)
+    const existingSchedule = existingRow as ServiceSleepScheduleRecord;
+
+    const { data: projectRow, error: projError } = await admin
+      .from("projects")
+      .select("id, name, archived_at")
+      .eq("id", parsed.data.project_id)
       .single();
 
-    if (intError || !integrationRow) {
-      return { ok: false, error: "Selected Render integration was not found." };
+    if (projError || !projectRow) {
+      return { ok: false, error: "Selected project was not found." };
     }
 
-    const integration = integrationRow as DeploymentIntegrationRecord;
-    if (integration.provider !== "render") {
+    const project = projectRow as Pick<ProjectRecord, "id" | "name" | "archived_at">;
+    if (project.archived_at) {
       return {
         ok: false,
-        error: "Only Render services are supported for Scheduled Service Sleep.",
+        error: "Archived projects cannot be scheduled for service sleep.",
       };
     }
 
@@ -343,21 +344,27 @@ export async function updateSleepScheduleAction(
       !monitorRows ||
       monitorRows.length !== parsed.data.monitor_ids.length ||
       (monitorRows as Array<{ project_id: string }>).some(
-        (m) => m.project_id !== integration.project_id
+        (m) => m.project_id !== project.id
       )
     ) {
       return {
         ok: false,
         error:
-          "All associated monitors must belong to the selected Render service project.",
+          "All associated monitors must belong to the selected project.",
       };
     }
+
+    // Preserve optional legacy integration ref only if project did not change
+    const preservedIntegrationId =
+      existingSchedule.project_id === project.id
+        ? (existingSchedule.deployment_integration_id ?? null)
+        : null;
 
     const { data: updated, error: updateErr } = await admin
       .from("service_sleep_schedules")
       .update({
-        deployment_integration_id: integration.id,
-        project_id: integration.project_id,
+        deployment_integration_id: preservedIntegrationId,
+        project_id: project.id,
         name: parsed.data.name,
         mode: parsed.data.mode,
         recurrence: parsed.data.recurrence,
@@ -404,13 +411,13 @@ export async function updateSleepScheduleAction(
 
     await admin.from("service_sleep_lifecycle_events").insert({
       schedule_id: scheduleId,
-      project_id: integration.project_id,
+      project_id: project.id,
       event_type: "schedule_updated",
       summary: `Updated sleep schedule "${parsed.data.name}".`,
       details: { actor_type: "owner" },
     });
 
-    revalidateSchedulingPaths(integration.project_id);
+    revalidateSchedulingPaths(project.id);
     return { ok: true, data: updated as ServiceSleepScheduleRecord };
   } catch (err) {
     return { ok: false, error: sanitizeErrorMessage(err) };
@@ -699,7 +706,7 @@ export async function skipNextSleepOccurrenceAction(
       .upsert(
         {
           schedule_id: schedule.id,
-          deployment_integration_id: schedule.deployment_integration_id,
+          deployment_integration_id: schedule.deployment_integration_id ?? null,
           project_id: schedule.project_id,
           idempotency_key: nextWindow.idempotencyKey,
           scheduled_start_at: nextWindow.startsAtIso,

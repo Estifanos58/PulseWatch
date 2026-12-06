@@ -8,7 +8,6 @@ import {
 } from "@/server/scheduling/recurrence";
 import { formatSafeDisplayTarget } from "@/lib/formatting";
 import type {
-  DeploymentIntegrationRecord,
   MonitorRecord,
   ProjectRecord,
   ServiceSleepLifecycleEventRecord,
@@ -156,8 +155,8 @@ export function getDefaultCoordinatorSettings(): SleepCoordinatorSettingsRecord 
 
 /**
  * Loads complete Service Scheduling workspace data: global coordinator settings,
- * configured Render service schedules, 7-day timeline preview, conflict warnings,
- * occurrence logs, lifecycle audit history, and Render integration candidates.
+ * configured service sleep schedules, 7-day timeline preview, conflict warnings,
+ * occurrence logs, lifecycle audit history, and project/monitor targets.
  */
 export async function getSchedulingOverviewData(): Promise<SchedulingOverviewData> {
   const admin = createSupabaseServiceClient();
@@ -171,7 +170,6 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
     linksRes,
     occurrencesRes,
     eventsRes,
-    integrationsRes,
     projectsRes,
     monitorsRes,
   ] = await Promise.all([
@@ -198,11 +196,6 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
       .order("occurred_at", { ascending: false })
       .limit(80),
     admin
-      .from("deployment_integrations")
-      .select("*")
-      .eq("provider", "render")
-      .order("created_at", { ascending: false }),
-    admin
       .from("projects")
       .select("*")
       .is("archived_at", null)
@@ -227,25 +220,11 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
   const monitors = (monitorsRes.data ?? []) as MonitorRecord[];
   const monitorMap = new Map(monitors.map((m) => [m.id, m]));
 
-  const renderIntegrationsRaw = integrationsRes.error
-    ? []
-    : ((integrationsRes.data ?? []) as DeploymentIntegrationRecord[]);
-  const renderIntegrations = renderIntegrationsRaw
-    .map((int) => {
-      const p = projectMap.get(int.project_id);
-      if (!p) return null;
-      return {
-        ...int,
-        project_name: p.name,
-        project_slug: p.slug,
-      };
-    })
-    .filter((v): v is NonNullable<typeof v> => v !== null);
-  const integrationMap = new Map(renderIntegrations.map((i) => [i.id, i]));
-
   const monitorsByProject = projects.map((p) => ({
     project_id: p.id,
     project_name: p.name,
+    project_slug: p.slug,
+    environment: p.environment ?? "production",
     monitors: monitors
       .filter((m) => m.project_id === p.id)
       .map((m) => ({
@@ -267,7 +246,6 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
       conflictWarnings: [],
       recentOccurrences: [],
       lifecycleEvents: [],
-      renderIntegrations,
       monitorsByProject,
       stats: {
         totalSchedules: 0,
@@ -315,7 +293,6 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
     );
 
   const schedules: SleepScheduleWithContext[] = rawSchedules.map((s) => {
-    const integration = integrationMap.get(s.deployment_integration_id);
     const project = projectMap.get(s.project_id);
     const mIds = monitorIdsBySchedule.get(s.id) ?? [];
     const mList = mIds
@@ -345,8 +322,7 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
           : s.next_resume_at,
       project_name: project?.name ?? "Unknown Project",
       project_slug: project?.slug ?? "unknown",
-      integration_label: integration?.display_label ?? "Render Service",
-      provider_service_id: integration?.provider_project_id ?? "render",
+      project_environment: project?.environment ?? "production",
       monitor_ids: mIds,
       monitors: mList,
     };
@@ -368,20 +344,22 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
     .slice(0, 60)
     .map((occ) => {
       const s = scheduleById.get(occ.schedule_id);
+      const p = projectMap.get(occ.project_id);
       return {
         ...occ,
         schedule_name: s?.name ?? "Deleted Schedule",
-        integration_label: s?.integration_label ?? "Render Service",
+        project_name: s?.project_name ?? p?.name ?? "Unknown Project",
       };
     });
 
   const lifecycleEvents: SleepLifecycleEventWithContext[] = rawEvents.map(
     (ev) => {
       const s = ev.schedule_id ? scheduleById.get(ev.schedule_id) : undefined;
+      const p = ev.project_id ? projectMap.get(ev.project_id) : undefined;
       return {
         ...ev,
         schedule_name: s?.name ?? "Schedule",
-        integration_label: s?.integration_label ?? "Render Service",
+        project_name: s?.project_name ?? p?.name ?? "Project",
       };
     }
   );
@@ -397,7 +375,6 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
     conflictWarnings,
     recentOccurrences,
     lifecycleEvents,
-    renderIntegrations,
     monitorsByProject,
     stats: {
       totalSchedules: schedules.length,

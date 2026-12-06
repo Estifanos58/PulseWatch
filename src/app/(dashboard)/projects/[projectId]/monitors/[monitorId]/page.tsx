@@ -111,7 +111,7 @@ export default async function MonitorDetailPage({
             <div>
               <p className="font-semibold">
                 Scheduled Service Sleep Active (
-                {monitor.sleep_schedule_name ?? "Render Sleep Window"})
+                {monitor.sleep_schedule_name ?? "Sleep Window"})
               </p>
               <p className="mt-1 opacity-90 leading-relaxed">
                 Health checks are intentionally paused until{" "}
@@ -120,7 +120,8 @@ export default async function MonitorDetailPage({
                   mode="full"
                   className="font-mono font-medium"
                 />{" "}
-                so idle Render services can sleep without false outage alerts.
+                so idle services can sleep without triggering false outage
+                alerts.
               </p>
             </div>
           </div>

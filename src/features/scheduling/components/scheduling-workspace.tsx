@@ -48,6 +48,7 @@ import {
 } from "@/features/scheduling/actions";
 import { CoordinatorSettingsDialog } from "@/features/scheduling/components/coordinator-settings-dialog";
 import { ScheduleFormDialog } from "@/features/scheduling/components/schedule-form-dialog";
+import { formatMonitorType } from "@/lib/formatting";
 import type {
   SchedulingOverviewData,
   SleepScheduleWithContext,
@@ -154,11 +155,18 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
     conflictWarnings,
     recentOccurrences,
     lifecycleEvents,
-    renderIntegrations,
     monitorsByProject,
     stats,
     migrationRequired,
   } = data;
+
+  const schedulableProjectsCount = monitorsByProject.filter(
+    (p) => p.monitors.length > 0
+  ).length;
+  const totalMonitorsCount = monitorsByProject.reduce(
+    (sum, p) => sum + p.monitors.length,
+    0
+  );
 
   const scheduleConflictWarnings = schedules.filter((s) =>
     Boolean(s.conflict_warning)
@@ -229,9 +237,9 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
               Scheduled Service Sleep
             </h1>
             <p className="mt-2 text-xs text-muted-foreground leading-relaxed max-w-2xl">
-              Pause health checks for free-tier Render services during quiet
-              windows so Render&apos;s native idle-sleep mechanism can operate
-              without triggering false outage incidents.
+              Pause health checks for idle frontend, backend, and health-check
+              services during quiet hours so auto-sleeping platforms can enter
+              standby naturally without triggering false outage incidents.
             </p>
           </div>
 
@@ -252,7 +260,6 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             />
             <ScheduleFormDialog
               mode="create"
-              renderIntegrations={renderIntegrations}
               monitorsByProject={monitorsByProject}
               coordinatorSettings={coordinatorSettings}
               trigger={
@@ -275,13 +282,16 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1">
             <p className="font-semibold">
-              Database migration 202612060005_service_sleep_management.sql is
-              pending
+              Database sleep scheduling migrations are pending
             </p>
             <p className="leading-relaxed">
               Apply{" "}
               <code className="font-mono text-foreground">
                 supabase/migrations/202612060005_service_sleep_management.sql
+              </code>{" "}
+              and{" "}
+              <code className="font-mono text-foreground">
+                supabase/migrations/202612060006_generalize_sleep_scheduling.sql
               </code>{" "}
               in your Supabase SQL Editor, then refresh this page to enable
               durable service sleep scheduling. Check{" "}
@@ -299,13 +309,14 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
         <Info className="h-4 w-4 shrink-0 mt-0.5 text-accent" aria-hidden="true" />
         <div className="space-y-1 leading-relaxed">
           <p className="font-medium text-foreground">
-            Passive Health-Check Pause Only (No Render APIs or OAuth)
+            Passive Health-Check Pause Only (Provider-Independent)
           </p>
           <p>
-            PulseWatch never calls Render&apos;s suspend/resume APIs and never
-            requires Render API keys or OAuth tokens. During a sleep window,
-            PulseWatch stops sending monitoring requests so idle-sleep can take
-            effect naturally;{" "}
+            PulseWatch never calls hosting-provider suspend or resume APIs and
+            never requires provider OAuth tokens or API keys. Works across any
+            hosting platform (Render, Fly.io, Railway, Cloud Run, Vercel, or
+            custom servers): during a sleep window, PulseWatch stops sending
+            health checks so native idle-sleep can operate naturally;{" "}
             <strong className="font-medium text-foreground">
               actual host suspension is not guaranteed if external application
               traffic continues.
@@ -337,7 +348,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             </span>
           </p>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            {renderIntegrations.length} Render service integration(s) available
+            {schedulableProjectsCount} project(s) · {totalMonitorsCount} monitor(s) available
           </p>
         </div>
 
@@ -449,8 +460,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
               Service Sleep Schedules
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Each schedule associates a Render Deployment Integration with its
-              PulseWatch monitors
+              Select any PulseWatch project and specific frontend, backend, or
+              health monitors to pause during quiet hours
             </p>
           </div>
         </div>
@@ -465,19 +476,18 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
               No service sleep schedules configured
             </h3>
             <p className="text-xs text-muted-foreground max-w-md mx-auto leading-relaxed">
-              {renderIntegrations.length === 0
-                ? "Connect a Render service under Deployment Integrations first, then assign quiet-hour sleep windows here."
-                : "Create your first sleep schedule to automatically pause checks on idle Render services without false outage alerts."}
+              {totalMonitorsCount === 0
+                ? "Create a PulseWatch project and add monitors first, then assign quiet-hour sleep windows here."
+                : "Create your first sleep schedule to automatically pause checks on idle services across any hosting provider without false outage alerts."}
             </p>
             <div className="pt-2">
-              {renderIntegrations.length === 0 ? (
+              {totalMonitorsCount === 0 ? (
                 <Button asChild size="sm" variant="outline">
-                  <Link href="/deployments">Connect Render Integration</Link>
+                  <Link href="/projects">Go to Projects</Link>
                 </Button>
               ) : (
                 <ScheduleFormDialog
                   mode="create"
-                  renderIntegrations={renderIntegrations}
                   monitorsByProject={monitorsByProject}
                   coordinatorSettings={coordinatorSettings}
                 />
@@ -517,10 +527,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                           >
                             {schedule.project_name}
                           </Link>
-                          <span aria-hidden="true">·</span>
-                          <span>{schedule.integration_label}</span>
-                          <span className="font-mono text-[11px]">
-                            ({schedule.provider_service_id})
+                          <span className="font-mono text-[11px] uppercase">
+                            ({schedule.project_environment})
                           </span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono text-foreground/90">
@@ -614,7 +622,6 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                         <ScheduleFormDialog
                           mode="edit"
                           existing={schedule}
-                          renderIntegrations={renderIntegrations}
                           monitorsByProject={monitorsByProject}
                           coordinatorSettings={coordinatorSettings}
                           trigger={
@@ -704,17 +711,27 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                     <div className="px-5 py-3.5 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                       <div>
                         <p className="text-[11px] text-muted-foreground">
-                          Associated Monitors ({schedule.monitors.length})
+                          Target Monitors ({schedule.monitors.length})
                         </p>
-                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                        <div className="mt-1.5 space-y-1">
                           {schedule.monitors.map((m) => (
-                            <Link
+                            <div
                               key={m.id}
-                              href={`/projects/${schedule.project_id}/monitors/${m.id}`}
-                              className="font-medium text-foreground hover:text-accent transition-colors"
+                              className="flex flex-wrap items-center gap-1.5 text-xs"
                             >
-                              {m.name}
-                            </Link>
+                              <Link
+                                href={`/projects/${schedule.project_id}/monitors/${m.id}`}
+                                className="font-medium text-foreground hover:text-accent transition-colors"
+                              >
+                                {m.name}
+                              </Link>
+                              <span className="text-[11px] font-mono text-muted-foreground">
+                                [{formatMonitorType(m.type)}]
+                              </span>
+                              <span className="text-[11px] font-mono text-muted-foreground truncate max-w-[220px]">
+                                {m.display_target}
+                              </span>
+                            </div>
                           ))}
                         </div>
                       </div>
@@ -785,7 +802,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
               <span>Upcoming 7-Day Schedule Preview</span>
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Projected non-canceled windows coordinated across your Render
+              Projected non-canceled windows coordinated across your scheduled
               services
             </p>
           </div>
@@ -869,10 +886,10 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                     className="hover:bg-muted/45 transition-colors"
                   >
                     <td className="px-5 py-2.5 font-medium text-foreground">
-                      {occ.schedule_name}
-                      <span className="ml-1.5 text-muted-foreground font-normal">
-                        ({occ.monitor_count} monitor
-                        {occ.monitor_count === 1 ? "" : "s"})
+                      <span>{occ.schedule_name}</span>
+                      <span className="block text-[11px] text-muted-foreground font-normal">
+                        {occ.project_name} · {occ.monitor_count} monitor
+                        {occ.monitor_count === 1 ? "" : "s"}
                       </span>
                     </td>
                     <td className="px-4 py-2.5 font-mono uppercase text-[11px] text-muted-foreground">
@@ -929,7 +946,10 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                 <div key={occ.id} className="px-5 py-3 text-xs space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-foreground">
-                      {occ.schedule_name}
+                      {occ.schedule_name}{" "}
+                      <span className="font-normal text-muted-foreground">
+                        ({occ.project_name})
+                      </span>
                     </span>
                     <span className="font-mono capitalize text-muted-foreground">
                       {occ.status.replace("_", " ")} ·{" "}
@@ -983,7 +1003,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                   <div key={ev.id} className="px-5 py-3 text-xs space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-[11px] uppercase text-accent">
-                        {ev.event_type.replace(/_/g, " ")} ({actorType})
+                        {ev.event_type.replace(/_/g, " ")} · {ev.project_name} (
+                        {actorType})
                       </span>
                       <LocalTimestamp
                         iso={ev.occurred_at}

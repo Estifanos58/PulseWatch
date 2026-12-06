@@ -293,7 +293,7 @@ A missing check is a monitoring-data gap, not evidence that the target is health
 
 ### 5.6 Scheduled Service Sleep & Warm-Up Grace Lifecycle
 
-PulseWatch supports durable **Scheduled Service Sleep Management** (distinct from Maintenance Windows) to reduce unnecessary health-check requests against idle free-tier services (such as Render) without relying on provider suspend/resume APIs, Render OAuth, or Render API keys.
+PulseWatch supports durable **Scheduled Service Sleep Management** (distinct from Maintenance Windows) to reduce unnecessary health-check requests against idle services across any hosting provider (such as Render, Fly.io, Railway, Cloud Run, Vercel, or custom servers) without relying on provider suspend/resume APIs, OAuth tokens, or provider API keys.
 
 - **Separation from Maintenance Windows:** Maintenance Windows keep active monitoring checks running and suppress outage alert emails; Scheduled Service Sleep stops sending scheduled checks altogether during the configured sleep window so idle-sleep can engage naturally.
 - **Passive pause limitation:** Because PulseWatch never calls external provider suspend APIs, host suspension is not guaranteed if external user or webhook traffic continues hitting the target service.
@@ -618,12 +618,12 @@ Avoid adding elaborate multi-user preference models in the single-owner MVP.
 - Do not add time-series infrastructure for the initial workload.
 - Do not store redundant derived values unless there is a documented performance reason and a clear refresh strategy.
 
-### 8.10 Service Sleep Management tables (Migration `202612060005_service_sleep_management.sql`)
+### 8.10 Service Sleep Management tables (Migrations `202612060005_service_sleep_management.sql` & `202612060006_generalize_sleep_scheduling.sql`)
 
 - `sleep_coordinator_settings`: singleton `'owner'` coordinator configuration (`max_concurrent_sleeping`, quiet hours, `default_timezone`, `default_warmup_grace_seconds`).
-- `service_sleep_schedules`: Render deployment integration link (`deployment_integration_id`), scheduling mode (`automatic` / `custom`), recurrence (`daily` / `weekly` / `monthly` / `one_time`), IANA timezone, duration (`30..1440` minutes), `warmup_grace_seconds`, durable `lifecycle_state` (`active` / `sleeping` / `warming_up`), and conflict warning metadata.
-- `service_sleep_schedule_monitors`: many-to-many join mapping each schedule to its associated `monitors`.
-- `service_sleep_occurrences`: idempotent executed, skipped, canceled, or emergency-resumed sleep windows (`idempotency_key`, `checks_suppressed_count`, `warmup_ends_at`).
+- `service_sleep_schedules`: project target (`project_id`), optional legacy nullable `deployment_integration_id` (`ON DELETE SET NULL` per Migration 0006), scheduling mode (`automatic` / `custom`), recurrence (`daily` / `weekly` / `monthly` / `one_time`), IANA timezone, duration (`30..1440` minutes), `warmup_grace_seconds`, durable `lifecycle_state` (`active` / `sleeping` / `warming_up`), and conflict warning metadata.
+- `service_sleep_schedule_monitors`: many-to-many join mapping each schedule to specific `monitors` (frontend, backend, health, or custom) owned by `project_id`.
+- `service_sleep_occurrences`: idempotent executed, skipped, canceled, or emergency-resumed sleep windows (`idempotency_key`, `checks_suppressed_count`, `warmup_ends_at`, optional nullable `deployment_integration_id`).
 - `service_sleep_lifecycle_events`: chronological scheduler and owner audit log (`schedule_created`, `sleep_started`, `sleep_ended`, `warmup_completed`, `sleep_skipped_conflict`, `emergency_resumed`, `window_canceled`, `schedule_paused`, `schedule_resumed`, etc.).
 
 ---
@@ -1158,7 +1158,7 @@ Acceptance:
 
 Deliver:
 
-- Render deployment integration service selection and monitor association (without Render suspend APIs or OAuth).
+- Provider-independent project and monitor selection across any hosting platform (frontend, backend, health, or custom monitors without provider suspend APIs, API keys, or OAuth).
 - Daily, weekly, monthly, and one-time recurrence with IANA timezone & DST support and duration presets/custom hours.
 - Global sleep coordinator (`max_concurrent_sleeping = 1` default), automatic nighttime slot staggering, and 7-day conflict detection.
 - Durable cron-driven lifecycle (`active` -> `sleeping` -> `warming_up` -> `active`) with batch-starvation prevention and cold-start warm-up incident suppression.

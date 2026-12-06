@@ -34,6 +34,7 @@ import {
   type SleepRecurrenceType,
   type SleepScheduleMode,
 } from "@/lib/constants/monitoring";
+import { formatMonitorType } from "@/lib/formatting";
 import type { SleepCoordinatorSettingsRecord } from "@/types/database";
 import type {
   SchedulingOverviewData,
@@ -94,7 +95,6 @@ function isoToLocalDatetimeInput(iso: string | null): string {
 interface ScheduleFormDialogProps {
   mode: "create" | "edit";
   existing?: SleepScheduleWithContext;
-  renderIntegrations: SchedulingOverviewData["renderIntegrations"];
   monitorsByProject: SchedulingOverviewData["monitorsByProject"];
   coordinatorSettings: SleepCoordinatorSettingsRecord;
   trigger?: React.ReactNode;
@@ -103,7 +103,6 @@ interface ScheduleFormDialogProps {
 export function ScheduleFormDialog({
   mode,
   existing,
-  renderIntegrations,
   monitorsByProject,
   coordinatorSettings,
   trigger,
@@ -120,10 +119,20 @@ export function ScheduleFormDialog({
     }
   }, []);
 
-  const defaultIntId =
-    existing?.deployment_integration_id ?? renderIntegrations[0]?.id ?? "";
+  const totalMonitorsCount = monitorsByProject.reduce(
+    (sum, p) => sum + p.monitors.length,
+    0
+  );
 
-  const [integrationId, setIntegrationId] = React.useState(defaultIntId);
+  const defaultProject = existing?.project_id
+    ? (monitorsByProject.find((p) => p.project_id === existing.project_id) ??
+      monitorsByProject[0])
+    : (monitorsByProject.find((p) => p.monitors.length > 0) ??
+      monitorsByProject[0]);
+
+  const [projectId, setProjectId] = React.useState(
+    defaultProject?.project_id ?? ""
+  );
   const [name, setName] = React.useState(existing?.name ?? "");
   const [scheduleMode, setScheduleMode] = React.useState<SleepScheduleMode>(
     existing?.mode ?? "automatic"
@@ -167,33 +176,25 @@ export function ScheduleFormDialog({
   );
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
-  const selectedIntegration = renderIntegrations.find(
-    (i) => i.id === integrationId
+  const selectedProject = monitorsByProject.find(
+    (p) => p.project_id === projectId
   );
 
-  const projectMonitors = React.useMemo(() => {
-    if (!selectedIntegration) return [];
-    return (
-      monitorsByProject.find(
-        (p) => p.project_id === selectedIntegration.project_id
-      )?.monitors ?? []
-    );
-  }, [monitorsByProject, selectedIntegration]);
+  const projectMonitors = React.useMemo(
+    () => selectedProject?.monitors ?? [],
+    [selectedProject]
+  );
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
-      const nextIntId =
-        existing?.deployment_integration_id ?? renderIntegrations[0]?.id ?? "";
-      const nextInt = renderIntegrations.find((i) => i.id === nextIntId);
-      const nextMonitors = nextInt
-        ? (monitorsByProject.find((p) => p.project_id === nextInt.project_id)
-            ?.monitors ?? [])
-        : [];
+      const nextProj = defaultProject;
+      const nextProjId = nextProj?.project_id ?? "";
+      const nextMonitors = nextProj?.monitors ?? [];
 
-      setIntegrationId(nextIntId);
+      setProjectId(nextProjId);
       setName(
         existing?.name ??
-          (nextInt ? `${nextInt.display_label} Nightly Sleep` : "")
+          (nextProj ? `${nextProj.project_name} Nightly Sleep` : "")
       );
       setScheduleMode(existing?.mode ?? "automatic");
       setRecurrence(existing?.recurrence ?? "daily");
@@ -234,16 +235,15 @@ export function ScheduleFormDialog({
     setOpen(nextOpen);
   };
 
-  const handleIntegrationChange = (nextIntId: string) => {
-    setIntegrationId(nextIntId);
-    const nextInt = renderIntegrations.find((i) => i.id === nextIntId);
-    if (nextInt) {
-      const nextMonitors =
-        monitorsByProject.find((p) => p.project_id === nextInt.project_id)
-          ?.monitors ?? [];
-      setSelectedMonitorIds(nextMonitors.map((m) => m.id));
+  const handleProjectChange = (nextProjectId: string) => {
+    setProjectId(nextProjectId);
+    const nextProj = monitorsByProject.find(
+      (p) => p.project_id === nextProjectId
+    );
+    if (nextProj) {
+      setSelectedMonitorIds(nextProj.monitors.map((m) => m.id));
       if (mode === "create") {
-        setName(`${nextInt.display_label} Nightly Sleep`);
+        setName(`${nextProj.project_name} Nightly Sleep`);
       }
     }
   };
@@ -266,6 +266,11 @@ export function ScheduleFormDialog({
     e.preventDefault();
     setErrorMessage(null);
 
+    if (!projectId) {
+      setErrorMessage("Select a PulseWatch project to schedule.");
+      return;
+    }
+
     const parsedHours = Number(durationHours);
     if (!Number.isFinite(parsedHours) || parsedHours < 0.5 || parsedHours > 24) {
       setErrorMessage("Sleep duration must be between 0.5 and 24 hours.");
@@ -274,7 +279,7 @@ export function ScheduleFormDialog({
 
     if (selectedMonitorIds.length === 0) {
       setErrorMessage(
-        "Select at least one monitor associated with this Render service."
+        "Select at least one monitor from this project to pause during sleep windows."
       );
       return;
     }
@@ -290,7 +295,7 @@ export function ScheduleFormDialog({
     }
 
     const payload = {
-      deployment_integration_id: integrationId,
+      project_id: projectId,
       name: name.trim(),
       mode: recurrence === "one_time" ? "custom" : scheduleMode,
       recurrence,
@@ -344,28 +349,31 @@ export function ScheduleFormDialog({
         <DialogHeader>
           <DialogTitle>
             {mode === "create"
-              ? "Schedule Render Service Sleep Window"
+              ? "Schedule Service Sleep Window"
               : "Edit Service Sleep Schedule"}
           </DialogTitle>
           <DialogDescription>
-            Stop PulseWatch health checks during idle hours so Render can sleep
-            services naturally. No Render API keys or OAuth permissions needed.
+            Stop PulseWatch health checks during idle hours so hosted frontend,
+            backend, or API services can sleep naturally. Works with any hosting
+            provider—no provider keys or OAuth permissions needed.
           </DialogDescription>
         </DialogHeader>
 
-        {renderIntegrations.length === 0 ? (
+        {monitorsByProject.length === 0 || totalMonitorsCount === 0 ? (
           <div className="rounded-xl border border-dashed border-border p-6 text-center space-y-3">
             <p className="text-sm font-medium text-foreground">
-              No Render services connected yet
+              {monitorsByProject.length === 0
+                ? "No projects configured yet"
+                : "No monitors registered yet"}
             </p>
             <p className="text-xs text-muted-foreground max-w-md mx-auto leading-relaxed">
-              Connect a Render service in Deployment Integrations first (just
-              the service ID and project link — no Render API tokens required).
+              Create a PulseWatch project and register at least one frontend,
+              backend, or health monitor first, then assign sleep windows here.
             </p>
             <div>
               <Button asChild size="sm" variant="outline">
-                <Link href="/deployments" onClick={() => setOpen(false)}>
-                  Go to Deployment Integrations
+                <Link href="/projects" onClick={() => setOpen(false)}>
+                  Go to Projects
                 </Link>
               </Button>
             </div>
@@ -383,18 +391,16 @@ export function ScheduleFormDialog({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <Label htmlFor="sleep-integration">Render Service</Label>
-                <Select
-                  value={integrationId}
-                  onValueChange={handleIntegrationChange}
-                >
-                  <SelectTrigger id="sleep-integration">
-                    <SelectValue placeholder="Select Render service" />
+                <Label htmlFor="sleep-project">Project / Service</Label>
+                <Select value={projectId} onValueChange={handleProjectChange}>
+                  <SelectTrigger id="sleep-project">
+                    <SelectValue placeholder="Select project" />
                   </SelectTrigger>
                   <SelectContent>
-                    {renderIntegrations.map((int) => (
-                      <SelectItem key={int.id} value={int.id}>
-                        {int.display_label} ({int.project_name})
+                    {monitorsByProject.map((proj) => (
+                      <SelectItem key={proj.project_id} value={proj.project_id}>
+                        {proj.project_name} ({proj.environment} ·{" "}
+                        {proj.monitors.length})
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -413,44 +419,80 @@ export function ScheduleFormDialog({
               </div>
             </div>
 
-            {/* Associated Monitors */}
+            {/* Target Monitors */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label>Associated Monitors to Pause</Label>
-                <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
-                  {selectedMonitorIds.length}/{projectMonitors.length} selected
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <Label>Monitors to Pause</Label>
+                <div className="flex items-center gap-3 text-[11px]">
+                  {projectMonitors.length > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedMonitorIds(projectMonitors.map((m) => m.id))
+                        }
+                        className="text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMonitorIds([])}
+                        className="text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </>
+                  ) : null}
+                  <span className="font-mono text-muted-foreground tabular-nums">
+                    {selectedMonitorIds.length}/{projectMonitors.length} selected
+                  </span>
+                </div>
               </div>
               {projectMonitors.length === 0 ? (
                 <p className="text-xs text-amber-600 dark:text-amber-400">
-                  No monitors exist on {selectedIntegration?.project_name}. Add a
-                  monitor on the project page first.
+                  No monitors exist on {selectedProject?.project_name}.{" "}
+                  <Link
+                    href={`/projects/${projectId}`}
+                    onClick={() => setOpen(false)}
+                    className="underline font-medium"
+                  >
+                    Add a monitor on the project page
+                  </Link>{" "}
+                  first.
                 </p>
               ) : (
-                <div className="rounded-lg border border-border divide-y divide-border max-h-40 overflow-y-auto bg-background/50">
+                <div className="rounded-lg border border-border divide-y divide-border max-h-44 overflow-y-auto bg-background/50">
                   {projectMonitors.map((m) => {
                     const checked = selectedMonitorIds.includes(m.id);
                     return (
                       <label
                         key={m.id}
-                        className="flex items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-muted/40 cursor-pointer"
+                        className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs hover:bg-muted/40 cursor-pointer"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <input
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleMonitor(m.id)}
-                            className="h-3.5 w-3.5 accent-primary rounded"
+                            className="h-3.5 w-3.5 accent-primary rounded shrink-0"
                           />
-                          <span className="font-medium text-foreground truncate">
-                            {m.name}
-                          </span>
-                          <span className="text-muted-foreground font-mono truncate">
-                            {m.display_target}
-                          </span>
+                          <div className="min-w-0">
+                            <p className="font-medium text-foreground truncate">
+                              {m.name}
+                              {!m.is_active ? (
+                                <span className="ml-1.5 text-[10px] font-mono text-muted-foreground">
+                                  (paused)
+                                </span>
+                              ) : null}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground font-mono truncate">
+                              {m.display_target}
+                            </p>
+                          </div>
                         </div>
-                        <span className="text-[11px] text-muted-foreground shrink-0 uppercase font-mono">
-                          {m.type}
+                        <span className="text-[11px] text-muted-foreground shrink-0 font-mono">
+                          {formatMonitorType(m.type)}
                         </span>
                       </label>
                     );
