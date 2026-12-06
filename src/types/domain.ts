@@ -16,9 +16,19 @@ import type {
   MonitoringRunRecord,
   NotificationOutboxRecord,
   ProjectRecord,
+  ServiceSleepLifecycleEventRecord,
+  ServiceSleepOccurrenceRecord,
+  ServiceSleepScheduleRecord,
+  SleepCoordinatorSettingsRecord,
 } from "@/types/database";
 
 export type DataCompleteness = "complete" | "partial" | "insufficient";
+
+export type MonitorSleepOverlayState =
+  | "sleeping"
+  | "warming_up"
+  | "scheduled"
+  | "none";
 
 export interface EffectiveMonitorView extends MonitorRecord {
   effective_status: MonitorStatus;
@@ -26,6 +36,11 @@ export interface EffectiveMonitorView extends MonitorRecord {
   stale_after_seconds: number;
   display_target: string;
   in_maintenance?: boolean;
+  sleep_state?: MonitorSleepOverlayState;
+  sleep_schedule_id?: string | null;
+  sleep_schedule_name?: string | null;
+  sleep_resume_at?: string | null;
+  warmup_until?: string | null;
 }
 
 export interface ProjectWithMonitors extends ProjectRecord {
@@ -36,6 +51,8 @@ export interface ProjectWithMonitors extends ProjectRecord {
   last_checked_at: string | null;
   last_succeeded_at: string | null;
   active_maintenance_count?: number;
+  sleeping_monitor_count?: number;
+  warming_up_monitor_count?: number;
   latest_deployment?: DeploymentRecord | null;
 }
 
@@ -87,6 +104,7 @@ export interface WindowMetrics {
   slowChecks: number;
   failedChecks: number;
   expectedChecks: number;
+  plannedSleepMinutes?: number;
   averageResponseTimeMs: number | null;
   latestResponseTimeMs: number | null;
   minResponseTimeMs: number | null;
@@ -102,11 +120,94 @@ export interface StaleMonitorAlert {
   interval_seconds: number;
 }
 
+export interface SleepScheduleWithContext extends ServiceSleepScheduleRecord {
+  project_name: string;
+  project_slug: string;
+  integration_label: string;
+  provider_service_id: string;
+  monitor_ids: string[];
+  monitors: Array<{
+    id: string;
+    name: string;
+    type: MonitorType;
+    display_target: string;
+    is_active: boolean;
+  }>;
+}
+
+export interface SleepPreviewOccurrence {
+  schedule_id: string;
+  schedule_name: string;
+  integration_label: string;
+  mode: ServiceSleepScheduleRecord["mode"];
+  recurrence: ServiceSleepScheduleRecord["recurrence"];
+  timezone: string;
+  starts_at: string;
+  ends_at: string;
+  duration_minutes: number;
+  monitor_count: number;
+  has_conflict: boolean;
+}
+
+export interface SleepConflictWarning {
+  overlap_start: string;
+  overlap_end: string;
+  concurrent_count: number;
+  max_concurrent_sleeping: number;
+  schedule_ids: string[];
+  schedule_names: string[];
+  message: string;
+}
+
+export interface SleepLifecycleEventWithContext
+  extends ServiceSleepLifecycleEventRecord {
+  schedule_name: string;
+  integration_label: string;
+}
+
+export interface SleepOccurrenceWithContext
+  extends ServiceSleepOccurrenceRecord {
+  schedule_name: string;
+  integration_label: string;
+}
+
+export interface SchedulingOverviewData {
+  coordinatorSettings: SleepCoordinatorSettingsRecord;
+  schedules: SleepScheduleWithContext[];
+  previewOccurrences: SleepPreviewOccurrence[];
+  conflictWarnings: SleepConflictWarning[];
+  recentOccurrences: SleepOccurrenceWithContext[];
+  lifecycleEvents: SleepLifecycleEventWithContext[];
+  renderIntegrations: DeploymentIntegrationWithProject[];
+  monitorsByProject: Array<{
+    project_id: string;
+    project_name: string;
+    monitors: Array<{
+      id: string;
+      name: string;
+      type: MonitorType;
+      display_target: string;
+      is_active: boolean;
+    }>;
+  }>;
+  stats: {
+    totalSchedules: number;
+    enabledSchedules: number;
+    sleepingNow: number;
+    warmingUpNow: number;
+    conflictsCount: number;
+    suppressedChecks7d: number;
+  };
+  migrationRequired: boolean;
+}
+
 export interface DashboardSummary {
   overallStatus: MonitorStatus;
   totalProjects: number;
   activeMonitors: number;
   pausedMonitors: number;
+  sleepingMonitors?: number;
+  warmingUpMonitors?: number;
   statusCounts: Record<MonitorStatus, number>;
   staleMonitorCount: number;
   staleMonitors?: StaleMonitorAlert[];
@@ -116,6 +217,7 @@ export interface DashboardSummary {
   lastSuccessfulRun: MonitoringRunRecord | null;
   recentEngineErrors?: MonitoringRunRecord[];
   activeMaintenanceWindows?: MaintenanceWindowWithContext[];
+  activeSleepSchedules?: number;
   pendingNotificationCount: number;
   failedNotificationCount: number;
   stuckNotificationCount: number;

@@ -1,4 +1,5 @@
 import type { MonitorStatus } from "@/lib/constants/monitoring";
+import type { MonitorSleepOverlayState } from "@/types/domain";
 
 /**
  * Conservative project-level status aggregation (MASTER_PLAN §5.4).
@@ -30,12 +31,26 @@ export function aggregateStatuses(activeStatuses: MonitorStatus[]): MonitorStatu
 }
 
 export function aggregateProjectStatus(
-  monitors: Array<{ is_active: boolean; effective_status: MonitorStatus }>
+  monitors: Array<{
+    is_active: boolean;
+    effective_status: MonitorStatus;
+    sleep_state?: MonitorSleepOverlayState;
+  }>
 ): MonitorStatus {
-  const activeStatuses = monitors
-    .filter((m) => m.is_active)
-    .map((m) => m.effective_status);
-  return aggregateStatuses(activeStatuses);
+  const activeMonitors = monitors.filter((m) => m.is_active);
+  if (activeMonitors.length === 0) {
+    return "unknown";
+  }
+
+  const awakeMonitors = activeMonitors.filter(
+    (m) => m.sleep_state !== "sleeping"
+  );
+  if (awakeMonitors.length === 0) {
+    // All active monitors are intentionally paused for scheduled sleep
+    return "unknown";
+  }
+
+  return aggregateStatuses(awakeMonitors.map((m) => m.effective_status));
 }
 
 export function aggregateOverallStatus(

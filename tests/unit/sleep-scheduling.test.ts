@@ -1,0 +1,459 @@
+import { describe, expect, it } from "vitest";
+import {
+  serviceSleepScheduleInputSchema,
+  sleepCoordinatorSettingsSchema,
+} from "@/lib/validation/schemas";
+import { aggregateProjectStatus } from "@/server/monitoring/aggregation";
+import { calculateWindowMetrics } from "@/server/monitoring/analytics";
+import { getEffectiveMonitorStatus } from "@/server/monitoring/state-machine";
+import {
+  assignAutomaticSlots,
+  detectScheduleConflicts,
+} from "@/server/scheduling/coordinator";
+import {
+  planLifecycleStep,
+  type PureLifecycleScheduleInput,
+} from "@/server/scheduling/lifecycle";
+import {
+  computeOccurrenceWindowsInRange,
+  getCurrentOrNextWindowForSchedule,
+  type SchedulableSleepFields,
+} from "@/server/scheduling/recurrence";
+import {
+  getZonedDateParts,
+  zonedWallTimeToUtcMs,
+} from "@/server/scheduling/timezone";
+
+function makeSchedule(
+  overrides: Partial<PureLifecycleScheduleInput> = {}
+): PureLifecycleScheduleInput {
+  return {
+    id: "sched-1",
+    deployment_integration_id: "11111111-1111-4111-8111-111111111111",
+    project_id: "22222222-2222-4222-8222-222222222222",
+    name: "Render API Nightly Sleep",
+    mode: "automatic",
+    recurrence: "daily",
+    timezone: "UTC",
+    duration_minutes: 240,
+    preferred_start_minute: null,
+    assigned_start_minute: 60, // 01:00 UTC
+    days_of_week: [],
+    day_of_month: null,
+    one_time_start_at: null,
+    warmup_grace_seconds: 180,
+    is_enabled: true,
+    is_paused: false,
+    lifecycle_state: "active",
+    current_occurrence_id: null,
+    next_sleep_at: null,
+    next_resume_at: null,
+    warmup_until: null,
+    last_sleep_started_at: null,
+    last_resumed_at: null,
+    emergency_resumed_at: null,
+    conflict_warning: null,
+    created_at: "2026-12-01T00:00:00.000Z",
+    updated_at: "2026-12-01T00:00:00.000Z",
+    monitor_ids: ["mon-1"],
+    ...overrides,
+  };
+}
+
+describe("Scheduled Service Sleep Management — Validation, Recurrence & Coordinator", () => {
+  it("validates coordinator and schedule schemas with strict mode/recurrence invariants", () => {
+    const validCoord = sleepCoordinatorSettingsSchema.safeParse({
+      max_concurrent_sleeping: 1,
+      quiet_hours_start_minute: 23 * 60,
+      quiet_hours_end_minute: 7 * 60,
+      default_timezone: "America/New_York",
+      default_warmup_grace_seconds: 180,
+    });
+    expect(validCoord.success).toBe(true);
+
+    const invalidTz = sleepCoordinatorSettingsSchema.safeParse({
+      max_concurrent_sleeping: 1,
+      quiet_hours_start_minute: 1380,
+      quiet_hours_end_minute: 420,
+      default_timezone: "Mars/Olympus_Mons",
+      default_warmup_grace_seconds: 180,
+    });
+    expect(invalidTz.success).toBe(false);
+
+    const missingDays = serviceSleepScheduleInputSchema.safeParse({
+      deployment_integration_id: "11111111-1111-4111-8111-111111111111",
+      name: "Weekly API Sleep",
+      mode: "automatic",
+      recurrence: "weekly",
+      timezone: "UTC",
+      duration_minutes: 240,
+      days_of_week: [],
+      monitor_ids: ["33333333-3333-4333-8333-333333333333"],
+    });
+    expect(missingDays.success).toBe(false);
+
+    const customMissingTime = serviceSleepScheduleInputSchema.safeParse({
+      deployment_integration_id: "11111111-1111-4111-8111-111111111111",
+      name: "Custom API Sleep",
+      mode: "custom",
+      recurrence: "daily",
+      timezone: "UTC",
+      duration_minutes: 120,
+      preferred_start_minute: null,
+      monitor_ids: ["33333333-3333-4333-8333-333333333333"],
+    });
+    expect(customMissingTime.success).toBe(false);
+  });
+
+  it("handles IANA timezone conversions cleanly including DST spring-forward gaps", () => {
+    // 2026-03-08 02:00 AM is skipped in America/New_York (spring forward from 01:59 EST -> 03:00 EDT)
+    const utcFromGap = zonedWallTimeToUtcMs(
+      2026,
+      3,
+      8,
+      2,
+      30,
+      "America/New_York"
+    );
+    const resolvedLocal = getZonedDateParts(utcFromGap, "America/New_York");
+    expect(resolvedLocal.year).toBe(2026);
+    expect(resolvedLocal.month).toBe(3);
+    expect(resolvedLocal.day).toBe(8);
+    expect(resolvedLocal.hour).toBeGreaterThanOrEqual(3);
+
+    // Unambiguous winter date: 2026-12-06 01:00 EST === 06:00 UTC
+    const winterUtc = zonedWallTimeToUtcMs(
+      2026,
+      12,
+      6,
+      1,
+      0,
+      "America/New_York"
+    );
+    expect(new Date(winterUtc).toISOString()).toBe("2026-12-06T06:00:00.000Z");
+  });
+
+  it("computes daily, weekly, monthly (clamped to short months), and one-time recurrence windows", () => {
+    const startMs = Date.parse("2026-01-30T00:00:00.000Z");
+    const endMs = Date.parse("2026-03-05T00:00:00.000Z");
+
+    const monthly31: SchedulableSleepFields = makeSchedule({
+      recurrence: "monthly",
+      day_of_month: 31,
+      assigned_start_minute: 120, // 02:00 UTC
+      duration_minutes: 120,
+    });
+    const monthlyWindows = computeOccurrenceWindowsInRange(
+      monthly31,
+      startMs,
+      endMs
+    );
+    // Jan 31 and Feb 28 (2026 is non-leap year, clamped from 31 -> 28)
+    expect(monthlyWindows.map((w) => w.startsAtIso)).toEqual([
+      "2026-01-31T02:00:00.000Z",
+      "2026-02-28T02:00:00.000Z",
+    ]);
+
+    const weeklyMonThu: SchedulableSleepFields = makeSchedule({
+      recurrence: "weekly",
+      days_of_week: [1, 4], // Mon, Thu
+      assigned_start_minute: 60,
+      duration_minutes: 180,
+    });
+    const weeklyWindows = computeOccurrenceWindowsInRange(
+      weeklyMonThu,
+      Date.parse("2026-12-06T00:00:00.000Z"), // Sunday
+      Date.parse("2026-12-13T00:00:00.000Z")
+    );
+    // Mon Dec 7 and Thu Dec 10
+    expect(weeklyWindows.map((w) => w.startsAtIso)).toEqual([
+      "2026-12-07T01:00:00.000Z",
+      "2026-12-10T01:00:00.000Z",
+    ]);
+
+    const oneTime: SchedulableSleepFields = makeSchedule({
+      mode: "custom",
+      recurrence: "one_time",
+      one_time_start_at: "2026-12-08T04:30:00.000Z",
+      duration_minutes: 90,
+    });
+    const oneTimeWindows = computeOccurrenceWindowsInRange(
+      oneTime,
+      Date.parse("2026-12-07T00:00:00.000Z"),
+      Date.parse("2026-12-09T00:00:00.000Z")
+    );
+    expect(oneTimeWindows).toHaveLength(1);
+    expect(oneTimeWindows[0]?.endsAtIso).toBe("2026-12-08T06:00:00.000Z");
+  });
+
+  it("staggers automatic schedules sequentially inside quiet hours respecting max_concurrent_sleeping = 1", () => {
+    const nowMs = Date.parse("2026-12-06T12:00:00.000Z");
+    const s1 = makeSchedule({
+      id: "sched-a",
+      name: "Service A",
+      duration_minutes: 120,
+      created_at: "2026-12-01T01:00:00.000Z",
+    });
+    const s2 = makeSchedule({
+      id: "sched-b",
+      name: "Service B",
+      duration_minutes: 120,
+      created_at: "2026-12-01T02:00:00.000Z",
+    });
+    const s3 = makeSchedule({
+      id: "sched-c",
+      name: "Service C",
+      duration_minutes: 120,
+      created_at: "2026-12-01T03:00:00.000Z",
+    });
+
+    const assignments = assignAutomaticSlots(
+      [s1, s2, s3],
+      {
+        max_concurrent_sleeping: 1,
+        quiet_hours_start_minute: 23 * 60, // 23:00
+        quiet_hours_end_minute: 7 * 60, // 07:00 (8h span)
+        default_timezone: "UTC",
+      },
+      nowMs
+    );
+
+    expect(assignments).toHaveLength(3);
+    // 23:00 (1380), 01:00 (60), 03:00 (180) — zero overlap!
+    expect(assignments.map((a) => a.assignedStartMinute)).toEqual([
+      1380, 60, 180,
+    ]);
+    expect(assignments.every((a) => a.conflictWarning === null)).toBe(true);
+
+    const updated = [s1, s2, s3].map((s, idx) => ({
+      ...s,
+      assigned_start_minute: assignments[idx].assignedStartMinute,
+    }));
+    const conflicts = detectScheduleConflicts(
+      updated,
+      1,
+      nowMs,
+      nowMs + 7 * 86400_000
+    );
+    expect(conflicts.warnings).toHaveLength(0);
+  });
+
+  it("detects overlapping custom schedules exceeding max_concurrent_sleeping and warns when quiet hours capacity overflows", () => {
+    const nowMs = Date.parse("2026-12-06T00:00:00.000Z");
+    const custom1 = makeSchedule({
+      id: "custom-1",
+      name: "Custom API 1",
+      mode: "custom",
+      preferred_start_minute: 60, // 01:00–05:00
+      duration_minutes: 240,
+    });
+    const custom2 = makeSchedule({
+      id: "custom-2",
+      name: "Custom API 2",
+      mode: "custom",
+      preferred_start_minute: 180, // 03:00–07:00
+      duration_minutes: 240,
+    });
+
+    const scan = detectScheduleConflicts(
+      [custom1, custom2],
+      1,
+      nowMs,
+      nowMs + 24 * 60 * 60 * 1000
+    );
+    expect(scan.warnings).toHaveLength(1);
+    expect(scan.warnings[0]?.overlap_start).toBe("2026-12-06T03:00:00.000Z");
+    expect(scan.warnings[0]?.overlap_end).toBe("2026-12-06T05:00:00.000Z");
+    expect(scan.warnings[0]?.concurrent_count).toBe(2);
+
+    // Adjacent back-to-back windows must NOT false-trigger conflict
+    const adjacent = makeSchedule({
+      id: "custom-adj",
+      name: "Custom Adj",
+      mode: "custom",
+      preferred_start_minute: 300, // 05:00–07:00 right after custom1 ends at 05:00
+      duration_minutes: 120,
+    });
+    const noConflictScan = detectScheduleConflicts(
+      [custom1, adjacent],
+      1,
+      nowMs,
+      nowMs + 24 * 60 * 60 * 1000
+    );
+    expect(noConflictScan.warnings).toHaveLength(0);
+  });
+
+  it("skips canceled occurrence keys when resolving next sleep window", () => {
+    const schedule = makeSchedule({
+      mode: "custom",
+      preferred_start_minute: 60, // 01:00
+      duration_minutes: 120,
+    });
+    const nowMs = Date.parse("2026-12-06T00:15:00.000Z");
+    const first = getCurrentOrNextWindowForSchedule(schedule, nowMs);
+    expect(first.nextWindow?.startsAtIso).toBe("2026-12-06T01:00:00.000Z");
+
+    const canceled = new Set([first.nextWindow!.idempotencyKey]);
+    const afterSkip = getCurrentOrNextWindowForSchedule(
+      schedule,
+      nowMs,
+      canceled
+    );
+    expect(afterSkip.nextWindow?.startsAtIso).toBe("2026-12-07T01:00:00.000Z");
+  });
+});
+
+describe("Scheduled Service Sleep — Lifecycle, State Machine, Aggregation & Analytics", () => {
+  it("drives active -> sleeping -> warming_up -> active transitions and enforces concurrency limits at runtime", () => {
+    const s1 = makeSchedule({
+      id: "s1",
+      name: "Primary API",
+      mode: "custom",
+      preferred_start_minute: 60, // 01:00–03:00
+      duration_minutes: 120,
+      warmup_grace_seconds: 180,
+      monitor_ids: ["m1"],
+    });
+    const s2 = makeSchedule({
+      id: "s2",
+      name: "Secondary Worker",
+      mode: "custom",
+      preferred_start_minute: 60, // Also 01:00–03:00 (conflict with limit 1)
+      duration_minutes: 120,
+      monitor_ids: ["m2"],
+    });
+
+    // At 01:05 -> s1 enters sleep, s2 is skipped due to concurrency ceiling = 1
+    const enterPlan = planLifecycleStep({
+      schedules: [s1, s2],
+      occurrences: [],
+      maxConcurrentSleeping: 1,
+      nowMs: Date.parse("2026-12-06T01:05:00.000Z"),
+    });
+    expect(enterPlan.actions.find((a) => a.scheduleId === "s1")?.type).toBe(
+      "enter_sleep"
+    );
+    expect(enterPlan.actions.find((a) => a.scheduleId === "s2")?.type).toBe(
+      "skip_conflict"
+    );
+    expect(enterPlan.sleepingMonitorIds.has("m1")).toBe(true);
+    expect(enterPlan.sleepingMonitorIds.has("m2")).toBe(false);
+
+    // At 03:00:30 -> s1 exits sleep into warming_up until 03:03:00
+    const s1Sleeping = makeSchedule({
+      ...s1,
+      lifecycle_state: "sleeping",
+      current_occurrence_id: "occ-1",
+      next_resume_at: "2026-12-06T03:00:00.000Z",
+    });
+    const wakePlan = planLifecycleStep({
+      schedules: [s1Sleeping],
+      occurrences: [],
+      maxConcurrentSleeping: 1,
+      nowMs: Date.parse("2026-12-06T03:00:30.000Z"),
+    });
+    expect(wakePlan.actions[0]?.type).toBe("end_sleep_to_warmup");
+    expect(wakePlan.actions[0]?.warmupUntilIso).toBe("2026-12-06T03:03:00.000Z");
+    expect(wakePlan.warmingMonitorIds.has("m1")).toBe(true);
+    expect(wakePlan.monitorsToWakeIds.has("m1")).toBe(true);
+
+    // At 03:03:05 -> s1 completes warm-up -> active
+    const s1Warming = makeSchedule({
+      ...s1,
+      lifecycle_state: "warming_up",
+      current_occurrence_id: "occ-1",
+      warmup_until: "2026-12-06T03:03:00.000Z",
+    });
+    const finishPlan = planLifecycleStep({
+      schedules: [s1Warming],
+      occurrences: [],
+      maxConcurrentSleeping: 1,
+      nowMs: Date.parse("2026-12-06T03:03:05.000Z"),
+    });
+    expect(finishPlan.actions[0]?.type).toBe("finish_warmup");
+    expect(finishPlan.warmingMonitorIds.size).toBe(0);
+  });
+
+  it("never marks sleeping monitors as stale and preserves mixed project operational status", () => {
+    const now = Date.parse("2026-12-06T04:00:00.000Z");
+
+    // Sleeping monitor whose last check was 2 hours ago MUST be unknown + non-stale
+    const sleepingView = getEffectiveMonitorStatus(
+      {
+        current_status: "operational",
+        is_active: true,
+        last_checked_at: "2026-12-06T02:00:00.000Z",
+        interval_seconds: 60,
+      },
+      now,
+      "sleeping"
+    );
+    expect(sleepingView.effectiveStatus).toBe("unknown");
+    expect(sleepingView.isStale).toBe(false);
+
+    // Awake Vercel frontend + Sleeping Render backend => project stays operational
+    expect(
+      aggregateProjectStatus([
+        {
+          is_active: true,
+          effective_status: "operational",
+          sleep_state: "none",
+        },
+        {
+          is_active: true,
+          effective_status: "unknown",
+          sleep_state: "sleeping",
+        },
+      ])
+    ).toBe("operational");
+
+    // Project where every active monitor is sleeping => unknown (rendered as Scheduled Sleep)
+    expect(
+      aggregateProjectStatus([
+        {
+          is_active: true,
+          effective_status: "unknown",
+          sleep_state: "sleeping",
+        },
+      ])
+    ).toBe("unknown");
+  });
+
+  it("excludes merged planned sleep periods from monitoring coverage denominators and surfaces plannedSleepMinutes", () => {
+    const nowMs = Date.parse("2026-12-07T00:00:00.000Z");
+    const createdAt = "2026-12-01T00:00:00.000Z";
+
+    // Over 24h (1440m), service slept 6h (360m). Remaining active hours = 18h (1080 checks at 60s).
+    // Include an overlapping occurrence slice to prove deduplication prevents double subtraction.
+    const metrics = calculateWindowMetrics({
+      window: "24h",
+      checks: Array.from({ length: 1080 }, (_, idx) => ({
+        outcome: "success" as const,
+        response_time_ms: 120,
+        completed_at: new Date(
+          nowMs - (18 * 60 - idx) * 60_000
+        ).toISOString(),
+      })),
+      intervalSeconds: 60,
+      monitorCreatedAt: createdAt,
+      plannedSleepIntervals: [
+        {
+          startAt: "2026-12-06T00:00:00.000Z",
+          endAt: "2026-12-06T06:00:00.000Z",
+        },
+        {
+          // Partial overlap should NOT double-count 02:00-04:00
+          startAt: "2026-12-06T02:00:00.000Z",
+          endAt: "2026-12-06T04:00:00.000Z",
+        },
+      ],
+      nowMs,
+    });
+
+    expect(metrics.plannedSleepMinutes).toBe(360);
+    expect(metrics.expectedChecks).toBe(1080);
+    expect(metrics.coveragePercent).toBe(100);
+    expect(metrics.availabilityPercent).toBe(100);
+    expect(metrics.dataCompleteness).toBe("complete");
+  });
+});

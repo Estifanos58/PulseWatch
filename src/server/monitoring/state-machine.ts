@@ -3,6 +3,7 @@ import {
   type CheckOutcome,
   type MonitorStatus,
 } from "@/lib/constants/monitoring";
+import type { MonitorSleepOverlayState } from "@/types/domain";
 
 export interface MonitorStateSnapshot {
   currentStatus: MonitorStatus;
@@ -53,13 +54,22 @@ export function getEffectiveMonitorStatus(
     last_checked_at: string | null;
     interval_seconds: number;
   },
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  sleepState?: MonitorSleepOverlayState
 ): { effectiveStatus: MonitorStatus; isStale: boolean; staleAfterSeconds: number } {
   const staleAfterSeconds =
     Math.max(monitor.interval_seconds, MONITORING_DEFAULTS.MIN_INTERVAL_SECONDS) *
     MONITORING_DEFAULTS.STALE_MULTIPLIER;
 
   if (!monitor.is_active) {
+    return {
+      effectiveStatus: "unknown",
+      isStale: false,
+      staleAfterSeconds,
+    };
+  }
+
+  if (sleepState === "sleeping") {
     return {
       effectiveStatus: "unknown",
       isStale: false,

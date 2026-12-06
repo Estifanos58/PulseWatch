@@ -18,12 +18,67 @@ export interface AnalyticsRpcRow {
   slow_checks: number | string;
   failed_checks: number | string;
   expected_checks: number | string;
+  planned_sleep_seconds?: number | string | null;
   availability_percent: number | string | null;
   coverage_percent: number | string | null;
   average_response_time_ms: number | null;
   latest_response_time_ms: number | null;
   min_response_time_ms: number | null;
   max_response_time_ms: number | null;
+}
+
+export interface PlannedSleepInterval {
+  startAt: string | number;
+  endAt: string | number;
+}
+
+/**
+ * Merges overlapping planned-sleep intervals clipped to `[rangeStartMs, rangeEndMs]`
+ * and returns total excluded seconds so stacked or repeated records never double-count.
+ */
+export function sumMergedPlannedSleepSeconds(
+  intervals: PlannedSleepInterval[] | undefined,
+  rangeStartMs: number,
+  rangeEndMs: number
+): number {
+  if (!intervals || intervals.length === 0 || rangeEndMs <= rangeStartMs) {
+    return 0;
+  }
+
+  const clipped: Array<[number, number]> = [];
+  for (const item of intervals) {
+    const rawStart =
+      typeof item.startAt === "number" ? item.startAt : Date.parse(item.startAt);
+    const rawEnd =
+      typeof item.endAt === "number" ? item.endAt : Date.parse(item.endAt);
+    if (Number.isNaN(rawStart) || Number.isNaN(rawEnd)) continue;
+    const s = Math.max(rangeStartMs, rawStart);
+    const e = Math.min(rangeEndMs, rawEnd);
+    if (e > s) {
+      clipped.push([s, e]);
+    }
+  }
+
+  if (clipped.length === 0) return 0;
+  clipped.sort((a, b) => a[0] - b[0]);
+
+  let totalMs = 0;
+  let curStart = clipped[0][0];
+  let curEnd = clipped[0][1];
+
+  for (let i = 1; i < clipped.length; i += 1) {
+    const [s, e] = clipped[i];
+    if (s <= curEnd) {
+      curEnd = Math.max(curEnd, e);
+    } else {
+      totalMs += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  totalMs += curEnd - curStart;
+
+  return Math.max(0, totalMs / 1000);
 }
 
 /**
@@ -77,6 +132,7 @@ export function mapAnalyticsRpcRowToWindowMetrics(
   const slowChecks = Number(row.slow_checks ?? 0);
   const failedChecks = Number(row.failed_checks ?? 0);
   const expectedChecks = Math.max(1, Number(row.expected_checks ?? 1));
+  const plannedSleepSeconds = Math.max(0, Number(row.planned_sleep_seconds ?? 0));
   const availabilityPercent = toNumberOrNull(row.availability_percent);
   const coveragePercent = toNumberOrNull(row.coverage_percent);
   const dataCompleteness = classifyDataCompleteness(totalChecks, coveragePercent);
@@ -92,6 +148,7 @@ export function mapAnalyticsRpcRowToWindowMetrics(
     slowChecks,
     failedChecks,
     expectedChecks,
+    plannedSleepMinutes: Math.round(plannedSleepSeconds / 60),
     averageResponseTimeMs: toNumberOrNull(row.average_response_time_ms),
     latestResponseTimeMs: toNumberOrNull(row.latest_response_time_ms),
     minResponseTimeMs: toNumberOrNull(row.min_response_time_ms),
@@ -106,6 +163,7 @@ export function buildEmptyWindowMetrics(params: {
   window: AnalyticsWindowKey;
   intervalSeconds: number;
   monitorCreatedAt: string;
+  plannedSleepIntervals?: PlannedSleepInterval[];
   nowMs?: number;
 }): WindowMetrics {
   return calculateWindowMetrics({
@@ -113,6 +171,7 @@ export function buildEmptyWindowMetrics(params: {
     checks: [],
     intervalSeconds: params.intervalSeconds,
     monitorCreatedAt: params.monitorCreatedAt,
+    plannedSleepIntervals: params.plannedSleepIntervals,
     nowMs: params.nowMs,
   });
 }
@@ -122,8 +181,8 @@ export function buildEmptyWindowMetrics(params: {
  * response-time statistics strictly from persisted monitor_checks records
  * (MASTER_PLAN §10) without any artificial row truncation.
  *
- * Uses linear scans instead of spread arguments (`Math.min(...arr)`) so
- * datasets with 40,000+ records never risk call-stack overflows.
+ * Planned scheduled-sleep periods are excluded from `expectedChecks` and
+ * `coveragePercent` denominators and reported separately in `plannedSleepMinutes`.
  */
 export function calculateWindowMetrics(params: {
   window: AnalyticsWindowKey;
@@ -133,6 +192,7 @@ export function calculateWindowMetrics(params: {
   >[];
   intervalSeconds: number;
   monitorCreatedAt: string;
+  plannedSleepIntervals?: PlannedSleepInterval[];
   nowMs?: number;
 }): WindowMetrics {
   const nowMs = params.nowMs ?? Date.now();
@@ -203,14 +263,23 @@ export function calculateWindowMetrics(params: {
     ? windowStartMs
     : Math.max(windowStartMs, createdMs);
   const effectiveElapsedSeconds = Math.max(0, (nowMs - effectiveStartMs) / 1000);
+  const plannedSleepSeconds = sumMergedPlannedSleepSeconds(
+    params.plannedSleepIntervals,
+    effectiveStartMs,
+    nowMs
+  );
+  const activeElapsedSeconds = Math.max(
+    0,
+    effectiveElapsedSeconds - plannedSleepSeconds
+  );
   const safeInterval = Math.max(60, params.intervalSeconds);
   const expectedChecks = Math.max(
     1,
-    Math.floor(effectiveElapsedSeconds / safeInterval)
+    Math.floor(activeElapsedSeconds / safeInterval)
   );
 
   const coveragePercent =
-    effectiveElapsedSeconds < safeInterval && totalChecks === 0
+    activeElapsedSeconds < safeInterval && totalChecks === 0
       ? null
       : Number(
           Math.min(100, (totalChecks / expectedChecks) * 100).toFixed(2)
@@ -232,6 +301,7 @@ export function calculateWindowMetrics(params: {
     slowChecks,
     failedChecks,
     expectedChecks,
+    plannedSleepMinutes: Math.round(plannedSleepSeconds / 60),
     averageResponseTimeMs,
     latestResponseTimeMs,
     minResponseTimeMs,

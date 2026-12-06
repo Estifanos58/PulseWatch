@@ -133,6 +133,13 @@ export function MonitorAnalyticsView({
             {metrics.totalChecks} of ~{metrics.expectedChecks} expected ·{" "}
             <span className="capitalize">{metrics.dataCompleteness}</span>
           </p>
+          {(metrics.plannedSleepMinutes ?? 0) > 0 ? (
+            <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400 font-mono tabular-nums">
+              Excludes{" "}
+              {Math.round(((metrics.plannedSleepMinutes ?? 0) / 60) * 10) / 10}h
+              ({metrics.plannedSleepMinutes}m) planned sleep
+            </p>
+          ) : null}
         </div>
 
         <div className="p-5 border-r lg:border-r-0 border-border">

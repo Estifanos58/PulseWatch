@@ -11,6 +11,7 @@ import {
   type CheckExecutionResult,
 } from "@/server/monitoring/check-executor";
 import { dispatchDueNotifications } from "@/server/notifications/dispatcher";
+import { processServiceSleepLifecycle } from "@/server/scheduling/lifecycle";
 import { logStructured, sanitizeErrorMessage } from "@/server/security/sanitize";
 import type { MonitorRecord } from "@/types/database";
 
@@ -358,6 +359,14 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       throw new Error(`Failed to record monitoring run start: ${runInsertError.message}`);
     }
 
+    // 2.5 Reconcile scheduled service sleep windows (enter sleep, advance sleeping
+    //     monitors' next_check_at so batches aren't starved, wake due services into warmup)
+    const sleepResult = await processServiceSleepLifecycle({
+      admin,
+      runId,
+      nowMs: Date.now(),
+    });
+
     // 3. Select due active monitors belonging to non-archived projects
     const nowIso = new Date().toISOString();
     const { data: rawMonitors, error: queryError } = await admin
@@ -373,7 +382,9 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       throw new Error(`Failed to fetch due monitors: ${queryError.message}`);
     }
 
-    const dueMonitors = (rawMonitors ?? []) as unknown as DueMonitorWithProject[];
+    const dueMonitors = (
+      (rawMonitors ?? []) as unknown as DueMonitorWithProject[]
+    ).filter((m) => !sleepResult.sleepingMonitorIds.has(m.id));
     monitorsDue = dueMonitors.length;
 
     // 4. Process due monitors with controlled concurrency, per-monitor leases,

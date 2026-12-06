@@ -291,6 +291,16 @@ The system must compute freshness using the most recent completed check and the 
 
 A missing check is a monitoring-data gap, not evidence that the target is healthy. The dashboard should display the time of the last completed check and distinguish a target outage from a stale monitoring pipeline wherever possible.
 
+### 5.6 Scheduled Service Sleep & Warm-Up Grace Lifecycle
+
+PulseWatch supports durable **Scheduled Service Sleep Management** (distinct from Maintenance Windows) to reduce unnecessary health-check requests against idle free-tier services (such as Render) without relying on provider suspend/resume APIs, Render OAuth, or Render API keys.
+
+- **Separation from Maintenance Windows:** Maintenance Windows keep active monitoring checks running and suppress outage alert emails; Scheduled Service Sleep stops sending scheduled checks altogether during the configured sleep window so idle-sleep can engage naturally.
+- **Passive pause limitation:** Because PulseWatch never calls external provider suspend APIs, host suspension is not guaranteed if external user or webhook traffic continues hitting the target service.
+- **States:** `active` -> `sleeping` -> `warming_up` -> `active`.
+- **Sleeping monitors:** Evaluated conservatively as `unknown` with `is_stale = false` (`Scheduled Sleep`), suppressed from scheduled cron checks (their `next_check_at` advances to `next_resume_at` so they do not starve cron batches), excluded from stale-monitor watchdog warnings, and excluded from falsely degrading mixed awake/sleeping projects.
+- **Warm-up Grace Window:** Upon sleep completion or Emergency Resume, monitoring checks resume immediately under a configurable `warmup_grace_seconds` deadline (`warmup_until`). Cold-start errors within `[sleep_ended_at, warmup_until)` record diagnostic check rows without opening outage incidents or incrementing failure streaks toward false outages. Normal outage detection resumes once `now >= warmup_until`.
+
 ---
 
 ## 6. Monitoring execution design
@@ -365,6 +375,15 @@ Redirects must not bypass URL safety checks. The default should be conservative.
 ### 6.6 Manual checks
 
 The owner must be able to request a manual check from the dashboard. Manual checks use the same validation and check-execution service as scheduled checks, but require an authenticated owner session and are rate-limited. Manual checks must not bypass URL security or create duplicate incidents/notifications for an already-open incident.
+
+### 6.7 Scheduled Service Sleep Coordination
+
+Before selecting due monitors on each one-minute cron invocation, the runner executes `processServiceSleepLifecycle` (`src/server/scheduling/lifecycle.ts`) using persisted schedules, occurrences, and the global coordinator configuration (`sleep_coordinator_settings`):
+
+1. **Global Concurrency Limit:** Defaults to `max_concurrent_sleeping = 1` (configurable `1..20`) so services never enter sleep windows simultaneously unless explicitly raised.
+2. **Automatic Nighttime Staggering:** Schedules in `automatic` mode receive conflict-free slots inside configurable quiet hours (default `23:00`–`07:00`) using the user's IANA timezone, accounting for custom schedules already placed across a 7-day horizon.
+3. **Recurrence & DST Handling:** Supports `daily`, `weekly`, `monthly` (clamping days `29..31` to shorter months), and `one_time` windows, evaluating calendar wall times through `Intl.DateTimeFormat` (`src/server/scheduling/timezone.ts`).
+4. **Atomic & Idempotent Occurrences:** Sleep window entry creates one idempotent row in `service_sleep_occurrences` keyed by `(schedule_id, idempotency_key)` and emits an audit row in `service_sleep_lifecycle_events`. Runtime concurrency saturation logs a single `skipped_conflict` occurrence per window instead of triggering simultaneous sleeps.
 
 ---
 
@@ -599,6 +618,14 @@ Avoid adding elaborate multi-user preference models in the single-owner MVP.
 - Do not add time-series infrastructure for the initial workload.
 - Do not store redundant derived values unless there is a documented performance reason and a clear refresh strategy.
 
+### 8.10 Service Sleep Management tables (Migration `202612060005_service_sleep_management.sql`)
+
+- `sleep_coordinator_settings`: singleton `'owner'` coordinator configuration (`max_concurrent_sleeping`, quiet hours, `default_timezone`, `default_warmup_grace_seconds`).
+- `service_sleep_schedules`: Render deployment integration link (`deployment_integration_id`), scheduling mode (`automatic` / `custom`), recurrence (`daily` / `weekly` / `monthly` / `one_time`), IANA timezone, duration (`30..1440` minutes), `warmup_grace_seconds`, durable `lifecycle_state` (`active` / `sleeping` / `warming_up`), and conflict warning metadata.
+- `service_sleep_schedule_monitors`: many-to-many join mapping each schedule to its associated `monitors`.
+- `service_sleep_occurrences`: idempotent executed, skipped, canceled, or emergency-resumed sleep windows (`idempotency_key`, `checks_suppressed_count`, `warmup_ends_at`).
+- `service_sleep_lifecycle_events`: chronological scheduler and owner audit log (`schedule_created`, `sleep_started`, `sleep_ended`, `warmup_completed`, `sleep_skipped_conflict`, `emergency_resumed`, `window_canceled`, `schedule_paused`, `schedule_resumed`, etc.).
+
 ---
 
 ## 9. Incident and email notification design
@@ -666,7 +693,9 @@ A failed check counts as unavailable. Missing checks are not silently counted as
 
 Display coverage/data completeness separately where possible:
 
-`coverage = completed expected checks / expected checks × 100`
+`coverage = completed checks / expected checks outside planned sleep × 100`
+
+Merged non-canceled `service_sleep_occurrences` (`sleeping`, `warming_up`, `completed`, `emergency_resumed`) clipped to each reporting window (`24h`, `7d`, `30d`) are subtracted from the window's active elapsed denominator and surfaced separately as `planned_sleep_seconds` / `plannedSleepMinutes`. This ensures intentional service sleep never falsely penalizes Monitoring Coverage or Data Completeness, while preserving unmanipulated Availability over actual executed checks.
 
 This prevents a scheduler outage from making a low-volume history look healthier than it is. If a complete expected-check denominator is not yet implemented, label uptime calculations clearly as being based on recorded checks and expose the last-check timestamp.
 
@@ -1124,6 +1153,23 @@ Acceptance:
 - Monitoring execution stays within actual provider limits under expected load.
 - Secrets and RLS are reviewed.
 - A documented recovery procedure exists for scheduler, database, and email failures.
+
+### Phase 8 — Scheduled Service Sleep Management
+
+Deliver:
+
+- Render deployment integration service selection and monitor association (without Render suspend APIs or OAuth).
+- Daily, weekly, monthly, and one-time recurrence with IANA timezone & DST support and duration presets/custom hours.
+- Global sleep coordinator (`max_concurrent_sleeping = 1` default), automatic nighttime slot staggering, and 7-day conflict detection.
+- Durable cron-driven lifecycle (`active` -> `sleeping` -> `warming_up` -> `active`) with batch-starvation prevention and cold-start warm-up incident suppression.
+- Dedicated `/scheduling` Service Scheduling workspace with 7-day preview timeline, emergency resume, pause/resume, skip next window, and lifecycle audit log.
+- Analytics coverage exclusion and `plannedSleepMinutes` reporting.
+
+Acceptance:
+
+- Sleeping monitors do not receive scheduled checks or trigger false outage incidents/stale warnings.
+- Concurrency limits are enforced both at slot planning time and atomically at runtime.
+- Planned sleep periods are accounted for separately in coverage denominators and UI labels.
 
 ---
 

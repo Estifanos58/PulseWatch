@@ -21,6 +21,10 @@ import {
   type AnalyticsRpcRow,
 } from "@/server/monitoring/analytics";
 import { getEffectiveMonitorStatus } from "@/server/monitoring/state-machine";
+import {
+  loadMonitorSleepContextMap,
+  type MonitorSleepContext,
+} from "@/server/scheduling/repository";
 import { sanitizeErrorMessage } from "@/server/security/sanitize";
 import type {
   DeploymentIntegrationRecord,
@@ -43,6 +47,7 @@ import type {
   IncidentWithContext,
   MaintenanceWindowWithContext,
   MonitorDetailView,
+  MonitorSleepOverlayState,
   ProjectWithMonitors,
   PublicComponentStatus,
   PublicProjectStatus,
@@ -144,10 +149,13 @@ export function isMonitorCoveredByMaintenance(
 export function toEffectiveMonitorView(
   monitor: MonitorRecord,
   nowMs: number = Date.now(),
-  inMaintenance: boolean = false
+  inMaintenance: boolean = false,
+  sleepContext?: MonitorSleepContext
 ): EffectiveMonitorView {
+  const sleepState: MonitorSleepOverlayState =
+    sleepContext?.sleep_state ?? "none";
   const { effectiveStatus, isStale, staleAfterSeconds } =
-    getEffectiveMonitorStatus(monitor, nowMs);
+    getEffectiveMonitorStatus(monitor, nowMs, sleepState);
   return {
     ...monitor,
     effective_status: effectiveStatus,
@@ -155,6 +163,11 @@ export function toEffectiveMonitorView(
     stale_after_seconds: staleAfterSeconds,
     display_target: formatSafeDisplayTarget(monitor.target_url),
     in_maintenance: inMaintenance,
+    sleep_state: sleepState,
+    sleep_schedule_id: sleepContext?.sleep_schedule_id ?? null,
+    sleep_schedule_name: sleepContext?.sleep_schedule_name ?? null,
+    sleep_resume_at: sleepContext?.sleep_resume_at ?? null,
+    warmup_until: sleepContext?.warmup_until ?? null,
   };
 }
 
@@ -220,6 +233,8 @@ export async function getDashboardSummary(options?: {
     stuckCountRes,
     deploymentsRes,
     maintenanceRes,
+    sleepContextMap,
+    sleepCountRes,
   ] = await Promise.all([
     projectQuery,
     admin
@@ -269,6 +284,12 @@ export async function getDashboardSummary(options?: {
       .gte("ends_at", nowIso)
       .order("starts_at", { ascending: true })
       .limit(50),
+    loadMonitorSleepContextMap(nowMs),
+    admin
+      .from("service_sleep_schedules")
+      .select("*", { count: "exact", head: true })
+      .eq("is_enabled", true)
+      .eq("is_paused", false),
   ]);
 
   assertQueryOk(projectsRes.error, "dashboard:projects");
@@ -280,7 +301,7 @@ export async function getDashboardSummary(options?: {
   assertQueryOk(failedCountRes.error, "dashboard:outbox_failed_count");
   assertQueryOk(stuckCountRes.error, "dashboard:outbox_stuck_count");
 
-  // Gracefully allow Migration 0004 tables to be absent before migration runs
+  // Gracefully allow Migration 0004/0005 tables to be absent before migration runs
   if (deploymentsRes.error && !isMissingMigrationRelationError(deploymentsRes.error)) {
     assertQueryOk(deploymentsRes.error, "dashboard:deployments");
   }
@@ -290,6 +311,7 @@ export async function getDashboardSummary(options?: {
   ) {
     assertQueryOk(maintenanceRes.error, "dashboard:maintenance_windows");
   }
+  const activeSleepSchedules = sleepCountRes.error ? 0 : (sleepCountRes.count ?? 0);
 
   const projects = (projectsRes.data ?? []) as ProjectRecord[];
   const allMonitors = (monitorsRes.data ?? []) as MonitorRecord[];
@@ -364,6 +386,8 @@ export async function getDashboardSummary(options?: {
   };
   let activeMonitors = 0;
   let pausedMonitors = 0;
+  let sleepingMonitors = 0;
+  let warmingUpMonitors = 0;
   let staleMonitorCount = 0;
   const staleMonitors: StaleMonitorAlert[] = [];
 
@@ -376,7 +400,12 @@ export async function getDashboardSummary(options?: {
       activeMaintenanceRaw,
       nowMs
     );
-    const view = toEffectiveMonitorView(rawMonitor, nowMs, inMaintenance);
+    const view = toEffectiveMonitorView(
+      rawMonitor,
+      nowMs,
+      inMaintenance,
+      sleepContextMap.get(rawMonitor.id)
+    );
     const list = monitorsByProject.get(rawMonitor.project_id) ?? [];
     list.push(view);
     monitorsByProject.set(rawMonitor.project_id, list);
@@ -385,6 +414,11 @@ export async function getDashboardSummary(options?: {
       if (view.is_active) {
         activeMonitors += 1;
         statusCounts[view.effective_status] += 1;
+        if (view.sleep_state === "sleeping") {
+          sleepingMonitors += 1;
+        } else if (view.sleep_state === "warming_up") {
+          warmingUpMonitors += 1;
+        }
         if (view.is_stale) {
           staleMonitorCount += 1;
           staleMonitors.push({
@@ -406,6 +440,12 @@ export async function getDashboardSummary(options?: {
     const projectMonitors = monitorsByProject.get(project.id) ?? [];
     const aggregatedStatus = aggregateProjectStatus(projectMonitors);
     const activeCount = projectMonitors.filter((m) => m.is_active).length;
+    const sleepingCount = projectMonitors.filter(
+      (m) => m.is_active && m.sleep_state === "sleeping"
+    ).length;
+    const warmingCount = projectMonitors.filter(
+      (m) => m.is_active && m.sleep_state === "warming_up"
+    ).length;
 
     let openIncidentCount = 0;
     let latestChecked: string | null = null;
@@ -440,6 +480,8 @@ export async function getDashboardSummary(options?: {
       last_checked_at: latestChecked,
       last_succeeded_at: latestSucceeded,
       active_maintenance_count: activeMaintCount,
+      sleeping_monitor_count: sleepingCount,
+      warming_up_monitor_count: warmingCount,
       latest_deployment: latestDeploymentByProject.get(project.id) ?? null,
     };
   });
@@ -478,6 +520,9 @@ export async function getDashboardSummary(options?: {
     totalProjects: projectViews.filter((p) => !p.archived_at).length,
     activeMonitors,
     pausedMonitors,
+    sleepingMonitors,
+    warmingUpMonitors,
+    activeSleepSchedules,
     statusCounts,
     staleMonitorCount,
     staleMonitors,
@@ -519,7 +564,7 @@ export async function getProjectDetailById(projectId: string): Promise<{
 
   const project = projectRaw as ProjectRecord;
 
-  const [monitorsRes, integrationsRes, deploymentsRes, maintenanceRes] =
+  const [monitorsRes, integrationsRes, deploymentsRes, maintenanceRes, sleepContextMap] =
     await Promise.all([
       admin
         .from("monitors")
@@ -543,6 +588,7 @@ export async function getProjectDetailById(projectId: string): Promise<{
         .eq("project_id", project.id)
         .order("starts_at", { ascending: false })
         .limit(20),
+      loadMonitorSleepContextMap(nowMs),
     ]);
 
   assertQueryOk(monitorsRes.error, "project_detail:monitors");
@@ -594,7 +640,8 @@ export async function getProjectDetailById(projectId: string): Promise<{
     toEffectiveMonitorView(
       m,
       nowMs,
-      isMonitorCoveredByMaintenance(m, activeMaintenanceRaw, nowMs)
+      isMonitorCoveredByMaintenance(m, activeMaintenanceRaw, nowMs),
+      sleepContextMap.get(m.id)
     )
   );
   const monitorIds = monitors.map((m) => m.id);
@@ -702,6 +749,12 @@ export async function getProjectDetailById(projectId: string): Promise<{
     last_checked_at: lastChecked,
     last_succeeded_at: lastSucceeded,
     active_maintenance_count: activeMaintenanceRaw.length,
+    sleeping_monitor_count: monitors.filter(
+      (m) => m.is_active && m.sleep_state === "sleeping"
+    ).length,
+    warming_up_monitor_count: monitors.filter(
+      (m) => m.is_active && m.sleep_state === "warming_up"
+    ).length,
     latest_deployment: rawDeployments[0] ?? null,
   };
 
@@ -758,33 +811,40 @@ export async function getMonitorDetailById(
 
   const rawMonitor = monitorRaw as MonitorRecord;
 
-  const [projectRes, checksRes, incidentsRes, metricsMap, maintenanceRes] =
-    await Promise.all([
-      admin
-        .from("projects")
-        .select("*")
-        .eq("id", rawMonitor.project_id)
-        .single(),
-      admin
-        .from("monitor_checks")
-        .select("*")
-        .eq("monitor_id", rawMonitor.id)
-        .order("completed_at", { ascending: false })
-        .limit(150),
-      admin
-        .from("incidents")
-        .select("*")
-        .eq("monitor_id", rawMonitor.id)
-        .order("detected_at", { ascending: false })
-        .limit(50),
-      fetchMonitorWindowMetricsMap([rawMonitor.id], nowIso),
-      admin
-        .from("maintenance_windows")
-        .select("*")
-        .eq("project_id", rawMonitor.project_id)
-        .is("canceled_at", null)
-        .gte("ends_at", nowIso),
-    ]);
+  const [
+    projectRes,
+    checksRes,
+    incidentsRes,
+    metricsMap,
+    maintenanceRes,
+    sleepContextMap,
+  ] = await Promise.all([
+    admin
+      .from("projects")
+      .select("*")
+      .eq("id", rawMonitor.project_id)
+      .single(),
+    admin
+      .from("monitor_checks")
+      .select("*")
+      .eq("monitor_id", rawMonitor.id)
+      .order("completed_at", { ascending: false })
+      .limit(150),
+    admin
+      .from("incidents")
+      .select("*")
+      .eq("monitor_id", rawMonitor.id)
+      .order("detected_at", { ascending: false })
+      .limit(50),
+    fetchMonitorWindowMetricsMap([rawMonitor.id], nowIso),
+    admin
+      .from("maintenance_windows")
+      .select("*")
+      .eq("project_id", rawMonitor.project_id)
+      .is("canceled_at", null)
+      .gte("ends_at", nowIso),
+    loadMonitorSleepContextMap(nowMs),
+  ]);
 
   if (isNotFoundSingleError(projectRes.error)) return null;
   assertQueryOk(projectRes.error, "monitor_detail:project");
@@ -797,7 +857,8 @@ export async function getMonitorDetailById(
   const monitor = toEffectiveMonitorView(
     rawMonitor,
     nowMs,
-    isMonitorCoveredByMaintenance(rawMonitor, activeMaint, nowMs)
+    isMonitorCoveredByMaintenance(rawMonitor, activeMaint, nowMs),
+    sleepContextMap.get(rawMonitor.id)
   );
 
   if (!projectRes.data) return null;
@@ -1237,6 +1298,7 @@ export function buildSanitizedPublicStatusPayload(params: {
     "monitor_id" | "outcome" | "response_time_ms" | "completed_at"
   >[];
   metricsByMonitor?: Map<string, Record<AnalyticsWindowKey, WindowMetrics>>;
+  sleepContextByMonitor?: Map<string, MonitorSleepContext>;
   nowMs?: number;
 }): PublicStatusResponse {
   const nowMs = params.nowMs ?? Date.now();
@@ -1263,8 +1325,14 @@ export function buildSanitizedPublicStatusPayload(params: {
         (m) => m.project_id === project.id && m.is_active && m.is_public
       );
 
-      const components: PublicComponentStatus[] = projectMonitors.map((m) => {
-        const { effectiveStatus } = getEffectiveMonitorStatus(m, nowMs);
+      const componentsWithSleep = projectMonitors.map((m) => {
+        const sleepState =
+          params.sleepContextByMonitor?.get(m.id)?.sleep_state ?? "none";
+        const { effectiveStatus } = getEffectiveMonitorStatus(
+          m,
+          nowMs,
+          sleepState
+        );
         const precomputed = params.metricsByMonitor?.get(m.id);
         const monitorChecks = checksByMonitor.get(m.id) ?? [];
 
@@ -1293,7 +1361,7 @@ export function buildSanitizedPublicStatusPayload(params: {
           m30d.dataCompleteness,
         ]);
 
-        return {
+        const component: PublicComponentStatus = {
           name: m.name,
           type: m.type,
           status: effectiveStatus,
@@ -1305,10 +1373,18 @@ export function buildSanitizedPublicStatusPayload(params: {
           averageLatencyMs: m24h.averageResponseTimeMs,
           lastCheckedAt: m.last_checked_at,
         };
+
+        return { component, sleepState };
       });
 
+      const components = componentsWithSleep.map((item) => item.component);
+
       const projectStatus = aggregateProjectStatus(
-        components.map((c) => ({ is_active: true, effective_status: c.status }))
+        componentsWithSleep.map((item) => ({
+          is_active: true,
+          effective_status: item.component.status,
+          sleep_state: item.sleepState,
+        }))
       );
 
       const projectCompleteness = worstDataCompleteness(
@@ -1390,15 +1466,16 @@ export async function getPublicStatusPayload(): Promise<PublicStatusResponse> {
   const monitors = (monitorsRaw ?? []) as MonitorRecord[];
   const monitorIds = monitors.map((m) => m.id);
 
-  const metricsByMonitor = await fetchMonitorWindowMetricsMap(
-    monitorIds,
-    nowIso
-  );
+  const [metricsByMonitor, sleepContextByMonitor] = await Promise.all([
+    fetchMonitorWindowMetricsMap(monitorIds, nowIso),
+    loadMonitorSleepContextMap(nowMs),
+  ]);
 
   return buildSanitizedPublicStatusPayload({
     projects,
     monitors,
     metricsByMonitor,
+    sleepContextByMonitor,
     nowMs,
   });
 }

@@ -10,6 +10,7 @@ import {
   ChevronRight,
   FolderKanban,
   Menu,
+  Moon,
   Radar,
   Rocket,
   Settings,
@@ -33,6 +34,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Overview", icon: Activity },
   { href: "/projects", label: "Projects", icon: FolderKanban },
   { href: "/deployments", label: "Deployments", icon: Rocket },
+  { href: "/scheduling", label: "Scheduling", icon: Moon },
   { href: "/incidents", label: "Incidents", icon: AlertOctagon },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
@@ -47,6 +49,7 @@ function resolveSectionLabel(pathname: string): string {
   if (pathname === "/dashboard") return "Overview";
   if (pathname.startsWith("/projects")) return "Projects";
   if (pathname.startsWith("/deployments")) return "Deployments";
+  if (pathname.startsWith("/scheduling")) return "Service Scheduling";
   if (pathname.startsWith("/incidents")) return "Incidents";
   if (pathname.startsWith("/settings")) return "Settings";
   return "Overview";

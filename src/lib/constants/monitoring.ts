@@ -90,6 +90,70 @@ export type ProjectEnvironment = (typeof PROJECT_ENVIRONMENTS)[number];
 export const MAINTENANCE_SCOPES = ["project", "monitors"] as const;
 export type MaintenanceScope = (typeof MAINTENANCE_SCOPES)[number];
 
+export const SLEEP_SCHEDULE_MODES = ["automatic", "custom"] as const;
+export type SleepScheduleMode = (typeof SLEEP_SCHEDULE_MODES)[number];
+
+export const SLEEP_RECURRENCE_TYPES = [
+  "daily",
+  "weekly",
+  "monthly",
+  "one_time",
+] as const;
+export type SleepRecurrenceType = (typeof SLEEP_RECURRENCE_TYPES)[number];
+
+export const SLEEP_LIFECYCLE_STATES = [
+  "active",
+  "sleeping",
+  "warming_up",
+  "paused",
+  "disabled",
+] as const;
+export type SleepLifecycleState = (typeof SLEEP_LIFECYCLE_STATES)[number];
+
+export const SLEEP_OCCURRENCE_STATUSES = [
+  "scheduled",
+  "sleeping",
+  "warming_up",
+  "completed",
+  "canceled",
+  "emergency_resumed",
+  "skipped_conflict",
+] as const;
+export type SleepOccurrenceStatus = (typeof SLEEP_OCCURRENCE_STATUSES)[number];
+
+export const SLEEP_LIFECYCLE_EVENT_TYPES = [
+  "schedule_created",
+  "schedule_updated",
+  "sleep_started",
+  "sleep_skipped_conflict",
+  "sleep_resumed_warmup",
+  "warmup_completed",
+  "emergency_resumed",
+  "schedule_paused",
+  "schedule_resumed",
+  "window_canceled",
+  "caught_up_missed_cron",
+] as const;
+export type SleepLifecycleEventType =
+  (typeof SLEEP_LIFECYCLE_EVENT_TYPES)[number];
+
+export const SLEEP_DURATION_PRESETS_HOURS = [2, 4, 6, 8, 10, 12] as const;
+
+export const SLEEP_DEFAULTS = {
+  MAX_CONCURRENT_SLEEPING: 1,
+  MIN_CONCURRENT_SLEEPING: 1,
+  MAX_CONCURRENT_LIMIT: 20,
+  QUIET_HOURS_START_MINUTE: 23 * 60, // 23:00
+  QUIET_HOURS_END_MINUTE: 7 * 60, // 07:00
+  MIN_DURATION_MINUTES: 30,
+  MAX_DURATION_MINUTES: 24 * 60, // 1440m = 24h
+  DEFAULT_DURATION_MINUTES: 8 * 60, // 8h
+  DEFAULT_WARMUP_GRACE_SECONDS: 180,
+  MIN_WARMUP_GRACE_SECONDS: 30,
+  MAX_WARMUP_GRACE_SECONDS: 1800,
+  PREVIEW_DAYS: 7,
+} as const;
+
 export const MONITORING_DEFAULTS = {
   INTERVAL_SECONDS: 60,
   MIN_INTERVAL_SECONDS: 60,

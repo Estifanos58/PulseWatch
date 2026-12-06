@@ -278,6 +278,7 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
       lastFailedRes,
       settingsRes,
       activeMonitorsRes,
+      sleepLinksRes,
     ] = await Promise.all([
       admin
         .from("monitoring_runs")
@@ -312,10 +313,20 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
         .maybeSingle(),
       admin
         .from("monitors")
-        .select("last_checked_at, interval_seconds, is_active, projects!inner(archived_at)")
+        .select("id, last_checked_at, interval_seconds, is_active, projects!inner(archived_at)")
         .eq("is_active", true)
         .is("projects.archived_at", null),
+      admin
+        .from("service_sleep_schedule_monitors")
+        .select("monitor_id, service_sleep_schedules!inner(lifecycle_state)")
+        .eq("service_sleep_schedules.lifecycle_state", "sleeping"),
     ]);
+
+    const sleepingIds = new Set<string>(
+      (!sleepLinksRes.error && Array.isArray(sleepLinksRes.data)
+        ? (sleepLinksRes.data as Array<{ monitor_id: string }>).map((r) => r.monitor_id)
+        : [])
+    );
 
     const queryError =
       runsRes.error ??
@@ -350,10 +361,12 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
     });
 
     const activeMonitors = (activeMonitorsRes.data ?? []) as Array<
-      Pick<MonitorRecord, "last_checked_at" | "interval_seconds">
+      Pick<MonitorRecord, "id" | "last_checked_at" | "interval_seconds">
     >;
-    const staleMonitorCount = activeMonitors.filter((m) =>
-      isMonitorStale(m.last_checked_at, m.interval_seconds, nowMs)
+    const staleMonitorCount = activeMonitors.filter(
+      (m) =>
+        !sleepingIds.has(m.id) &&
+        isMonitorStale(m.last_checked_at, m.interval_seconds, nowMs)
     ).length;
 
     const notifications: OperationalHealthSummary["notifications"] = {

@@ -7,6 +7,9 @@ import {
   MONITORING_DEFAULTS,
   MONITOR_TYPES,
   PROJECT_ENVIRONMENTS,
+  SLEEP_DEFAULTS,
+  SLEEP_RECURRENCE_TYPES,
+  SLEEP_SCHEDULE_MODES,
 } from "@/lib/constants/monitoring";
 
 export const slugSchema = z
@@ -263,3 +266,152 @@ export function slugifyProjectName(name: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
 }
+
+export const ianaTimeZoneSchema = z
+  .string()
+  .trim()
+  .min(1, "Timezone is required")
+  .max(80, "Timezone identifier is too long")
+  .refine((tz) => {
+    try {
+      Intl.DateTimeFormat(undefined, { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Select a valid IANA timezone (e.g. UTC, America/New_York)");
+
+export const sleepCoordinatorSettingsSchema = z.object({
+  max_concurrent_sleeping: z.coerce
+    .number()
+    .int()
+    .min(1, "Minimum concurrency limit is 1 service")
+    .max(20, "Maximum concurrency limit is 20 services")
+    .default(SLEEP_DEFAULTS.MAX_CONCURRENT_SLEEPING),
+  quiet_hours_start_minute: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(1439)
+    .default(SLEEP_DEFAULTS.QUIET_HOURS_START_MINUTE),
+  quiet_hours_end_minute: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(1439)
+    .default(SLEEP_DEFAULTS.QUIET_HOURS_END_MINUTE),
+  default_timezone: ianaTimeZoneSchema.default("UTC"),
+  default_warmup_grace_seconds: z.coerce
+    .number()
+    .int()
+    .min(SLEEP_DEFAULTS.MIN_WARMUP_GRACE_SECONDS, "Minimum warm-up grace is 30 seconds")
+    .max(SLEEP_DEFAULTS.MAX_WARMUP_GRACE_SECONDS, "Maximum warm-up grace is 1,800 seconds")
+    .default(SLEEP_DEFAULTS.DEFAULT_WARMUP_GRACE_SECONDS),
+});
+
+export type SleepCoordinatorSettingsInput = z.infer<
+  typeof sleepCoordinatorSettingsSchema
+>;
+
+export const serviceSleepScheduleInputSchema = z
+  .object({
+    deployment_integration_id: z
+      .string()
+      .uuid("Select a valid Render deployment integration"),
+    name: z
+      .string()
+      .trim()
+      .min(2, "Schedule name is required")
+      .max(120, "Schedule name must be 120 characters or fewer"),
+    mode: z.enum(SLEEP_SCHEDULE_MODES).default("automatic"),
+    recurrence: z.enum(SLEEP_RECURRENCE_TYPES).default("daily"),
+    timezone: ianaTimeZoneSchema.default("UTC"),
+    duration_minutes: z.coerce
+      .number()
+      .int()
+      .min(
+        SLEEP_DEFAULTS.MIN_DURATION_MINUTES,
+        "Minimum sleep duration is 30 minutes (0.5 hours)"
+      )
+      .max(
+        SLEEP_DEFAULTS.MAX_DURATION_MINUTES,
+        "Maximum sleep duration is 1,440 minutes (24 hours)"
+      ),
+    preferred_start_minute: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(1439)
+      .nullable()
+      .optional()
+      .default(null),
+    days_of_week: z
+      .array(z.coerce.number().int().min(0).max(6))
+      .optional()
+      .default([])
+      .transform((days) => Array.from(new Set(days)).sort((a, b) => a - b)),
+    day_of_month: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(31)
+      .nullable()
+      .optional()
+      .default(null),
+    one_time_start_at: z
+      .string()
+      .datetime({ offset: true, message: "Valid ISO timestamp required for one-time sleep" })
+      .nullable()
+      .optional()
+      .default(null),
+    warmup_grace_seconds: z.coerce
+      .number()
+      .int()
+      .min(SLEEP_DEFAULTS.MIN_WARMUP_GRACE_SECONDS, "Minimum warm-up grace is 30 seconds")
+      .max(SLEEP_DEFAULTS.MAX_WARMUP_GRACE_SECONDS, "Maximum warm-up grace is 1,800 seconds")
+      .default(SLEEP_DEFAULTS.DEFAULT_WARMUP_GRACE_SECONDS),
+    monitor_ids: z
+      .array(z.string().uuid("Invalid monitor ID"))
+      .min(1, "Select at least one monitor associated with this Render service")
+      .transform((ids) => Array.from(new Set(ids))),
+    is_enabled: z.boolean().default(true),
+  })
+  .superRefine((data, ctx) => {
+    if (data.recurrence === "weekly" && data.days_of_week.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["days_of_week"],
+        message: "Select at least one day of the week for a weekly schedule",
+      });
+    }
+    if (data.recurrence === "monthly" && data.day_of_month === null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["day_of_month"],
+        message: "Select a day of the month (1–31) for a monthly schedule",
+      });
+    }
+    if (data.recurrence === "one_time" && !data.one_time_start_at) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["one_time_start_at"],
+        message: "Provide a start date and time for a one-time sleep window",
+      });
+    }
+    if (
+      data.mode === "custom" &&
+      data.recurrence !== "one_time" &&
+      data.preferred_start_minute === null
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["preferred_start_minute"],
+        message: "Specify a preferred start time when using custom scheduling",
+      });
+    }
+  });
+
+export type ServiceSleepScheduleInput = z.infer<
+  typeof serviceSleepScheduleInputSchema
+>;
+

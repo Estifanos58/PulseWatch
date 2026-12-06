@@ -9,6 +9,7 @@ import {
   ArrowRight,
   CalendarClock,
   Clock,
+  Moon,
   Plus,
   Search,
   X,
@@ -152,6 +153,28 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
                   </span>
                 </>
               ) : null}
+              {(summary.sleepingMonitors ?? 0) > 0 ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <Link
+                    href="/scheduling"
+                    className="text-indigo-600 dark:text-indigo-400 font-medium font-mono tabular-nums hover:underline"
+                  >
+                    {summary.sleepingMonitors ?? 0} scheduled sleep
+                  </Link>
+                </>
+              ) : null}
+              {(summary.warmingUpMonitors ?? 0) > 0 ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <Link
+                    href="/scheduling"
+                    className="text-sky-600 dark:text-sky-400 font-medium font-mono tabular-nums hover:underline"
+                  >
+                    {summary.warmingUpMonitors ?? 0} warming up
+                  </Link>
+                </>
+              ) : null}
               {activeMaintenanceWindows.length > 0 ? (
                 <>
                   <span aria-hidden="true">·</span>
@@ -164,6 +187,12 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <Button asChild type="button" variant="outline" size="sm">
+              <Link href="/scheduling">
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sleep Schedules</span>
+              </Link>
+            </Button>
             <ProjectFormDialog
               mode="create"
               trigger={
@@ -274,15 +303,17 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
 
         <div className="p-5">
           <p className="text-xs font-medium text-muted-foreground">
-            Unknown / Stale
+            Unknown / Sleeping
           </p>
           <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-zinc-600 dark:text-zinc-300">
             <AnimatedNumber value={summary.statusCounts.unknown} />
           </p>
           <p className="mt-1.5 text-xs text-muted-foreground leading-relaxed">
-            {summary.staleMonitorCount > 0
-              ? `${summary.staleMonitorCount} exceeded freshness window`
-              : "Awaiting fresh check evidence"}
+            {(summary.sleepingMonitors ?? 0) > 0
+              ? `${summary.sleepingMonitors ?? 0} in scheduled sleep${summary.staleMonitorCount > 0 ? ` · ${summary.staleMonitorCount} stale` : ""}`
+              : summary.staleMonitorCount > 0
+                ? `${summary.staleMonitorCount} exceeded freshness window`
+                : "Awaiting fresh check evidence"}
           </p>
         </div>
       </section>
@@ -538,7 +569,28 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
                         >
                           {project.name}
                         </Link>
-                        <StatusIndicator status={project.aggregated_status} />
+                        <StatusIndicator
+                          status={project.aggregated_status}
+                          sleepState={
+                            (project.sleeping_monitor_count ?? 0) > 0 &&
+                            project.sleeping_monitor_count ===
+                              project.active_monitor_count
+                              ? "sleeping"
+                              : "none"
+                          }
+                        />
+                        {(project.sleeping_monitor_count ?? 0) > 0 &&
+                        project.sleeping_monitor_count !==
+                          project.active_monitor_count ? (
+                          <span className="font-mono text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                            {project.sleeping_monitor_count} sleeping
+                          </span>
+                        ) : null}
+                        {(project.warming_up_monitor_count ?? 0) > 0 ? (
+                          <span className="font-mono text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                            {project.warming_up_monitor_count} warming up
+                          </span>
+                        ) : null}
                         {(project.active_maintenance_count ?? 0) > 0 ? (
                           <span className="font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400">
                             Maintenance
@@ -661,6 +713,7 @@ export function OverviewWorkspace({ summary }: OverviewWorkspaceProps) {
                                 <StatusIndicator
                                   status={monitor.effective_status}
                                   stale={monitor.is_stale}
+                                  sleepState={monitor.sleep_state}
                                 />
                               </td>
                               <td className="px-4 py-3 font-mono tabular-nums text-right text-foreground whitespace-nowrap">

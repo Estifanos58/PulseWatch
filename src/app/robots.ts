@@ -13,6 +13,7 @@ export default function robots(): MetadataRoute.Robots {
           "/dashboard",
           "/projects",
           "/deployments",
+          "/scheduling",
           "/incidents",
           "/settings",
           "/setup",

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { AlertTriangle, ChevronRight } from "lucide-react";
+import { AlertTriangle, ChevronRight, Moon, Sunrise } from "lucide-react";
 import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import { StatusIndicator } from "@/components/shared/status-indicator";
 import { MonitorAnalyticsView } from "@/features/analytics/components/monitor-analytics-view";
@@ -64,6 +64,7 @@ export default async function MonitorDetailPage({
               <StatusIndicator
                 status={monitor.effective_status}
                 stale={monitor.is_stale}
+                sleepState={monitor.sleep_state}
                 size="md"
               />
             </div>
@@ -99,8 +100,74 @@ export default async function MonitorDetailPage({
         </div>
       </header>
 
+      {/* Active Scheduled Service Sleep or Warm-up Banner */}
+      {monitor.sleep_state === "sleeping" ? (
+        <div
+          role="status"
+          className="rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-5 py-4 flex items-start justify-between gap-4 text-xs text-indigo-800 dark:text-indigo-200"
+        >
+          <div className="flex items-start gap-3">
+            <Moon className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                Scheduled Service Sleep Active (
+                {monitor.sleep_schedule_name ?? "Render Sleep Window"})
+              </p>
+              <p className="mt-1 opacity-90 leading-relaxed">
+                Health checks are intentionally paused until{" "}
+                <LocalTimestamp
+                  iso={monitor.sleep_resume_at}
+                  mode="full"
+                  className="font-mono font-medium"
+                />{" "}
+                so idle Render services can sleep without false outage alerts.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/scheduling"
+            className="font-medium underline shrink-0 whitespace-nowrap"
+          >
+            Manage Schedule
+          </Link>
+        </div>
+      ) : monitor.sleep_state === "warming_up" ? (
+        <div
+          role="status"
+          className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-5 py-4 flex items-start justify-between gap-4 text-xs text-sky-800 dark:text-sky-200"
+        >
+          <div className="flex items-start gap-3">
+            <Sunrise className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                Service Warming Up (
+                {monitor.sleep_schedule_name ?? "Post-Sleep Recovery"})
+              </p>
+              <p className="mt-1 opacity-90 leading-relaxed">
+                Checks have resumed; cold-start startup errors are suppressed
+                until{" "}
+                <LocalTimestamp
+                  iso={monitor.warmup_until}
+                  mode="full"
+                  className="font-mono font-medium"
+                />
+                .
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/scheduling"
+            className="font-medium underline shrink-0 whitespace-nowrap"
+          >
+            View Schedule
+          </Link>
+        </div>
+      ) : null}
+
       {/* Explicit Stale Data Warning */}
-      {monitor.is_stale && monitor.is_active ? (
+      {monitor.is_stale &&
+      monitor.is_active &&
+      monitor.sleep_state !== "sleeping" ? (
         <div
           role="status"
           className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-5 py-4 flex items-start gap-3 text-xs text-amber-800 dark:text-amber-300"

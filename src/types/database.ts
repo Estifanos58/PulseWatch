@@ -12,6 +12,11 @@ import type {
   MonitoringRunStatus,
   NotificationEventType,
   ProjectEnvironment,
+  SleepLifecycleEventType,
+  SleepLifecycleState,
+  SleepOccurrenceStatus,
+  SleepRecurrenceType,
+  SleepScheduleMode,
 } from "@/lib/constants/monitoring";
 
 export interface ProjectRecord {
@@ -184,4 +189,80 @@ export interface MaintenanceWindowRecord {
   canceled_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface SleepCoordinatorSettingsRecord {
+  id: "owner";
+  max_concurrent_sleeping: number;
+  quiet_hours_start_minute: number;
+  quiet_hours_end_minute: number;
+  default_timezone: string;
+  default_warmup_grace_seconds: number;
+  updated_at: string;
+}
+
+export interface ServiceSleepScheduleRecord {
+  id: string;
+  deployment_integration_id: string;
+  project_id: string;
+  name: string;
+  is_enabled: boolean;
+  is_paused: boolean;
+  mode: SleepScheduleMode;
+  recurrence: SleepRecurrenceType;
+  timezone: string;
+  duration_minutes: number;
+  preferred_start_minute: number | null;
+  assigned_start_minute: number | null;
+  days_of_week: number[];
+  day_of_month: number | null;
+  one_time_start_at: string | null;
+  warmup_grace_seconds: number;
+  lifecycle_state: SleepLifecycleState;
+  current_occurrence_id: string | null;
+  next_sleep_at: string | null;
+  next_resume_at: string | null;
+  last_sleep_started_at: string | null;
+  last_resumed_at: string | null;
+  warmup_until: string | null;
+  emergency_resumed_at: string | null;
+  conflict_warning: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServiceSleepScheduleMonitorRecord {
+  schedule_id: string;
+  monitor_id: string;
+  created_at: string;
+}
+
+export interface ServiceSleepOccurrenceRecord {
+  id: string;
+  schedule_id: string;
+  deployment_integration_id: string;
+  project_id: string;
+  monitor_ids: string[];
+  idempotency_key: string;
+  scheduled_start_at: string;
+  scheduled_end_at: string;
+  actual_started_at: string | null;
+  actual_ended_at: string | null;
+  warmup_ends_at: string | null;
+  status: SleepOccurrenceStatus;
+  resolution_reason: string | null;
+  checks_suppressed_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServiceSleepLifecycleEventRecord {
+  id: string;
+  schedule_id: string | null;
+  occurrence_id: string | null;
+  project_id: string;
+  event_type: SleepLifecycleEventType;
+  summary: string;
+  details: Record<string, unknown>;
+  occurred_at: string;
 }

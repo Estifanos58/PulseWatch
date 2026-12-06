@@ -5,6 +5,7 @@ import {
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
+  Moon,
   Plus,
   Rocket,
 } from "lucide-react";
@@ -80,7 +81,34 @@ export default async function ProjectDetailPage({
               <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground text-balance">
                 {project.name}
               </h1>
-              <StatusIndicator status={project.aggregated_status} size="md" />
+              <StatusIndicator
+                status={project.aggregated_status}
+                sleepState={
+                  (project.sleeping_monitor_count ?? 0) > 0 &&
+                  project.sleeping_monitor_count === project.active_monitor_count
+                    ? "sleeping"
+                    : "none"
+                }
+                size="md"
+              />
+              {(project.sleeping_monitor_count ?? 0) > 0 &&
+              project.sleeping_monitor_count !==
+                project.active_monitor_count ? (
+                <Link
+                  href="/scheduling"
+                  className="text-xs font-mono font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  {project.sleeping_monitor_count} sleeping
+                </Link>
+              ) : null}
+              {(project.warming_up_monitor_count ?? 0) > 0 ? (
+                <Link
+                  href="/scheduling"
+                  className="text-xs font-mono font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                >
+                  {project.warming_up_monitor_count} warming up
+                </Link>
+              ) : null}
               {(project.active_maintenance_count ?? 0) > 0 ? (
                 <span className="text-xs font-mono font-semibold text-amber-600 dark:text-amber-400">
                   In Maintenance
@@ -128,6 +156,12 @@ export default async function ProjectDetailPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button asChild type="button" variant="outline" size="sm">
+              <Link href="/scheduling">
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sleep Schedules</span>
+              </Link>
+            </Button>
             <MonitorFormDialog
               mode="create"
               projectId={project.id}
@@ -249,6 +283,7 @@ export default async function ProjectDetailPage({
                           <StatusIndicator
                             status={monitor.effective_status}
                             stale={monitor.is_stale}
+                            sleepState={monitor.sleep_state}
                           />
                         </td>
                         <td className="px-4 py-4 font-mono tabular-nums text-right text-foreground">
