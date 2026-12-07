@@ -2,15 +2,18 @@ import type { Metadata, Viewport } from "next";
 import { Toaster } from "sonner";
 import { ThemeProvider } from "@/components/shared/theme-provider";
 import {
+  PRIVATE_NOINDEX_ROBOTS,
   SITE_DESCRIPTION,
   SITE_NAME,
   SITE_TITLE,
   buildWebApplicationJsonLd,
+  resolveProductionSiteUrl,
   resolveSiteUrl,
 } from "@/lib/seo";
 import "./globals.css";
 
-const siteUrl = resolveSiteUrl();
+const productionSiteUrl = resolveProductionSiteUrl();
+const metadataBaseUrl = resolveSiteUrl();
 
 export const viewport: Viewport = {
   themeColor: [
@@ -20,7 +23,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
+  metadataBase: new URL(metadataBaseUrl),
   title: {
     default: SITE_TITLE,
     template: `%s | ${SITE_NAME}`,
@@ -29,25 +32,29 @@ export const metadata: Metadata = {
   applicationName: SITE_NAME,
   keywords: [
     "uptime monitoring",
-    "website availability monitoring",
-    "API health check monitor",
-    "response latency analytics",
-    "incident alerting",
-    "deployment tracking",
-    "status page API",
+    "availability monitoring",
+    "health check monitor",
+    "latency analytics",
+    "incident management",
+    "deployment monitoring",
+    "service sleep scheduling",
     "PulseWatch",
   ],
   authors: [{ name: SITE_NAME }],
   creator: SITE_NAME,
   publisher: SITE_NAME,
   category: "Developer Tools",
-  alternates: {
-    canonical: "./",
-  },
+  ...(productionSiteUrl
+    ? {
+        alternates: {
+          canonical: "/",
+        },
+      }
+    : {}),
   openGraph: {
     type: "website",
     locale: "en_US",
-    url: "./",
+    ...(productionSiteUrl ? { url: productionSiteUrl } : {}),
     siteName: SITE_NAME,
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
@@ -57,17 +64,7 @@ export const metadata: Metadata = {
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
   },
-  robots: {
-    index: true,
-    follow: true,
-    googleBot: {
-      index: true,
-      follow: true,
-      "max-image-preview": "large",
-      "max-snippet": -1,
-      "max-video-preview": -1,
-    },
-  },
+  robots: PRIVATE_NOINDEX_ROBOTS,
 };
 
 export default function RootLayout({
@@ -75,7 +72,7 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const jsonLd = buildWebApplicationJsonLd(siteUrl);
+  const jsonLd = buildWebApplicationJsonLd(productionSiteUrl);
 
   return (
     <html lang="en" className="dark" suppressHydrationWarning>

@@ -1,6 +1,7 @@
 import { ImageResponse } from "next/og";
+import { SITE_NAME, SITE_TITLE } from "@/lib/seo";
 
-export const alt = "PulseWatch — Uptime & Availability Monitoring";
+export const alt = SITE_TITLE;
 export const size = {
   width: 1200,
   height: 630,
@@ -74,7 +75,7 @@ export default function OpenGraphImage() {
               letterSpacing: "-0.02em",
             }}
           >
-            PulseWatch
+            {SITE_NAME}
           </span>
         </div>
 
@@ -95,7 +96,7 @@ export default function OpenGraphImage() {
               color: "#fafafa",
             }}
           >
-            Uptime &amp; Availability Monitoring
+            Private Uptime &amp; Deployment Monitoring
           </div>
           <div
             style={{
@@ -104,8 +105,8 @@ export default function OpenGraphImage() {
               color: "#a1a1aa",
             }}
           >
-            Real-time health checks, response latency telemetry, automated
-            incident alerts, and deployment correlation in one workspace.
+            Automated 1-minute health checks, latency analytics, transactional
+            incident alerts, deployment tracking, and service sleep scheduling.
           </div>
         </div>
 
@@ -129,7 +130,7 @@ export default function OpenGraphImage() {
             <span>·</span>
             <span>Incident Outbox</span>
             <span>·</span>
-            <span>Deployment Tracking</span>
+            <span>Deployments &amp; Sleep</span>
           </div>
           <span style={{ color: "#3b82f6", fontWeight: 600 }}>pulsewatch</span>
         </div>

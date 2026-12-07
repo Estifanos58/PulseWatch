@@ -1,10 +1,16 @@
+import type { Metadata } from "next";
 import { DashboardShell } from "@/components/layout/dashboard-shell";
+import { PRIVATE_NOINDEX_ROBOTS } from "@/lib/seo";
 import { requireOwnerPage } from "@/server/auth/owner";
 import { withSchemaSetupRedirect } from "@/server/db/schema-guard";
 import { createSupabaseServiceClient } from "@/server/db/supabase-server";
 import { assertQueryOk } from "@/server/repositories/pulsewatch-repository";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  robots: PRIVATE_NOINDEX_ROBOTS,
+};
 
 export default async function DashboardLayout({
   children,

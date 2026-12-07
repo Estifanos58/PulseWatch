@@ -1,32 +1,192 @@
 # PulseWatch
 
-PulseWatch is a private, single-owner uptime, availability, and deployment intelligence platform built as a modular Next.js App Router monolith backed by Supabase PostgreSQL, Supabase Auth, Supabase Cron (`pg_cron` + `pg_net`), and Resend email alerts.
+**PulseWatch** is a private, single-owner uptime monitoring and deployment intelligence platform built as a modular Next.js 16 App Router monolith backed by Supabase PostgreSQL, Supabase Auth, Supabase Cron (`pg_cron` + `pg_net`), Supabase Vault, and Resend.
 
-Authoritative architecture and product specifications live in:
+> Designed for monitoring personal or portfolio applications with server-side 1-minute health checks, strict SSRF protections, transactional incident alerting, Vercel/Render deployment correlation, and provider-independent service sleep scheduling.
 
-- [`docs/MASTER_PLAN.md`](./docs/MASTER_PLAN.md)
-- [`docs/AGENTS.md`](./docs/AGENTS.md)
+## Authoritative Documentation
+
+- [`docs/MASTER_PLAN.md`](./docs/MASTER_PLAN.md) — Authoritative product specification, modular monolith architecture, data model, state machine, SSRF & security rules, API contracts, and delivery roadmap
+- [`docs/AGENTS.md`](./docs/AGENTS.md) — Non-negotiable engineering rules, decision hierarchy, and completion gates
+- [`supabase/cron_setup.sql`](./supabase/cron_setup.sql) — Idempotent `pg_cron`, `pg_net`, Supabase Vault, and 30-day retention setup script
+- [`.env.example`](./.env.example) — Environment variable template and visibility boundaries
 
 ---
 
-## Architecture Overview
+## Key Features
 
-- **Application Backend & UI**: Next.js 16 App Router + TypeScript (Node.js runtime)
-- **Database & RLS**: Supabase PostgreSQL (`supabase/migrations/`) with verified single-owner Row Level Security and atomic PostgreSQL RPC functions for global & per-monitor execution leases, row-locked (`FOR UPDATE`) state transitions, complete SQL-side historical analytics aggregation (24h / 7d / 30d), `FOR UPDATE SKIP LOCKED` outbox claiming, and maintenance window suppression
-- **Authentication**: Single-owner confirmed Supabase Auth account bound to `OWNER_EMAIL` (no public registration or multi-tenancy)
-- **Scheduled Execution**: Supabase `pg_cron` + `pg_net` calling `POST /api/internal/monitor/run` every minute with a high-entropy bearer secret stored in Supabase Vault (using duplicate-safe loop unscheduling and distinct dollar-quoting delimiters in `supabase/cron_setup.sql`)
-- **Outbound SSRF & Timeout Protection**: Lexical + DNS resolution validation at save time and execution time, connection-time IP pinning via custom Node.js `lookup`, hop-by-hop manual redirect revalidation (max 3 hops), and a strict overall wall-clock execution deadline covering DNS, connect, TLS, redirects, and response body reading
-- **Deployment Tracking (Vercel & Render)**:
-  - Bind one or more Vercel projects (`prj_...`) and/or Render services (`srv-...`) to any PulseWatch project
-  - Monotonic status progression safe against out-of-order updates, full deployment dashboard (`/deployments`), and timing correlation on incident detail pages
-- **Scheduled Maintenance Windows**: Project-wide or monitor-specific maintenance windows suppress outage email alerts while continuing honest health check execution and status recording
-- **Scheduled Service Sleep Management**: Provider-independent quiet-hour schedules target any PulseWatch project and selected frontend, backend, or health monitors across any hosting platform (no provider OAuth or API keys required), coordinating concurrency limits (`max_concurrent_sleeping = 1` default), automatic nighttime slots, warm-up grace windows, and coverage denominator exclusions
-- **Email Alerts**: Resend SDK with a transactional outbox, idempotency keys, exponential retry backoff, checked outbox status updates, stuck-item visibility, deployment failure/release alerts, and a live test-email action
-- **Public Status API**: `GET /api/public/v1/status` exposing only explicitly published projects and components (status, 24h & 30d availability, 24h & 30d monitoring coverage, `dataCompleteness`, average latency, last checked timestamp — never URLs, credentials, or raw errors)
-- **Operational Health Probes**:
-  - `GET /api/health/live` — lightweight public runtime liveness probe (`200`)
-  - `GET /api/health/ready` — sanitized public readiness probe (`200` ready / `503` not_ready; never leaks environment variable names, DB error messages, or internal metrics)
-  - `GET /api/health` — owner-authenticated (or `Authorization: Bearer $MONITOR_CRON_SECRET`) operational diagnostics covering DB latency, scheduler status & missed-interval estimate, stale monitor counts, and email outbox health
+- **1-Minute Server-Side Monitoring**: Autonomous `pg_cron` + `pg_net` execution calling `POST /api/internal/monitor/run` without requiring dashboard traffic, protected by database-backed global and per-monitor execution leases.
+- **Centralized State Machine & Conservative Aggregation**: Explicit `unknown`, `operational`, `degraded`, and `down` states with configurable consecutive failure/recovery thresholds, slow-response detection, and `3 × interval` staleness enforcement.
+- **Connection-Time SSRF Protection**: Lexical and DNS validation at save time and execution time, connection-time IP pinning via custom Node.js `lookup`, hop-by-hop redirect revalidation (max 3 hops), and a strict wall-clock deadline.
+- **Incident Lifecycle & Transactional Email Outbox**: At most one open incident per monitor, atomic incident + outbox persistence in PostgreSQL, `FOR UPDATE SKIP LOCKED` claiming, Resend delivery with idempotency keys, exponential retry backoff, and live test emails.
+- **Deployment Tracking (Vercel & Render)**: Bind Vercel projects (`prj_...`) and/or Render services (`srv-...`) to PulseWatch projects with monotonic status progression and incident timing correlation.
+- **Scheduled Maintenance Windows**: Project-wide or monitor-specific windows that suppress outage alert emails while continuing health check execution and status recording.
+- **Scheduled Service Sleep Management**: Provider-independent quiet-hour schedules (`daily`, `weekly`, `monthly`, `one_time`) across any hosting platform, with global concurrency limits (`max_concurrent_sleeping = 1` default), automatic nighttime staggering, warm-up grace windows (`active` -> `sleeping` -> `warming_up` -> `active`), and coverage denominator exclusions.
+- **24h / 7d / 30d Analytics & Sanitized Public Status API**: SQL-side availability, latency, and monitoring coverage rollups, plus `GET /api/public/v1/status` exposing only explicitly published projects and components.
+- **Operational Health Probes**: Public liveness (`/api/health/live`), sanitized readiness (`/api/health/ready`), and owner/cron-authenticated diagnostics (`/api/health`).
+
+---
+
+## Technology Stack
+
+| Layer | Technology |
+| --- | --- |
+| **Framework & Runtime** | Next.js 16 App Router, React 19, TypeScript, Node.js runtime |
+| **UI & Visualization** | Tailwind CSS v4, Radix UI / shadcn/ui, Lucide Icons, Recharts, Motion, Sonner |
+| **Database & RPCs** | Supabase PostgreSQL (`supabase/migrations/0001..0006`) with Row Level Security (RLS) |
+| **Authentication** | Supabase Auth (`@supabase/ssr`, `@supabase/supabase-js`) bound to single `OWNER_EMAIL` |
+| **Scheduler & Secrets** | Supabase `pg_cron`, `pg_net`, and Supabase Vault |
+| **Email Delivery** | Resend SDK with transactional outbox & idempotency keys |
+| **Validation & Testing** | Zod, Vitest, ESLint, Bun (`bun.lock`) |
+| **Deployment** | Vercel |
+
+---
+
+## Architecture & System Flows
+
+### 1. Overall System Architecture
+
+PulseWatch keeps all domain logic inside a single Next.js modular monolith (`src/server/`), using Supabase and Resend strictly as infrastructure providers.
+
+```mermaid
+flowchart LR
+  Owner["Owner Browser"] -->|"HTTPS + Supabase Session"| NextApp["Next.js 16 App Router (Vercel)"]
+  Portfolio["Portfolio / External Consumer"] -->|"GET /api/public/v1/status"| NextApp
+
+  subgraph Supabase["Supabase Platform"]
+    Auth["Supabase Auth (Single Owner)"]
+    Vault["Supabase Vault (Cron Secret & Base URL)"]
+    Cron["pg_cron + pg_net (* * * * *)"]
+    PG["PostgreSQL + RLS + Atomic RPCs"]
+  end
+
+  Cron -->|"Reads Secrets"| Vault
+  Cron -->|"POST /api/internal/monitor/run (Bearer)"| NextApp
+
+  NextApp -->|"Verify Owner Session"| Auth
+  NextApp -->|"SUPABASE_SECRET_KEY (Server-Only)"| PG
+  NextApp -->|"SSRF-Pinned HTTP(S) Checks"| Targets["Monitored Endpoints (Frontends, APIs, Health)"]
+  NextApp -->|"Transactional Outbox Dispatch"| Resend["Resend Email API"]
+  Resend -->|"Incident / Recovery / Deploy Alerts"| Owner
+```
+
+### 2. Monitoring Lifecycle
+
+Every minute, the internal runner coordinates service sleep windows, acquires execution leases, validates target URLs at connection time, and persists check results and state transitions atomically in PostgreSQL.
+
+```mermaid
+flowchart TD
+  Trigger["pg_cron + pg_net -> POST /api/internal/monitor/run"] --> AuthCheck["Validate MONITOR_CRON_SECRET & Rate Guard"]
+  AuthCheck --> GlobalLease["Acquire Global Runner Lease"]
+  GlobalLease -->|"Lease Held"| SkipRun["Record / Return Skipped Run"]
+  GlobalLease -->|"Acquired"| SleepSync["processServiceSleepLifecycle()"]
+  SleepSync --> SelectDue["Select Due Active Monitors (Not Sleeping)"]
+  SelectDue --> BatchLoop["Bounded Batch (<=25) & Concurrency (<=10)"]
+  BatchLoop --> MonLease["Acquire Per-Monitor Lease"]
+  MonLease --> UrlSafe["SSRF Check + DNS Pinning + Redirect Revalidation"]
+  UrlSafe --> HttpCheck["HTTP Check (no-store, Abort Timeout, Monotonic Clock)"]
+  HttpCheck --> AtomicRPC["RPC: apply_monitor_check_atomic()"]
+  AtomicRPC --> StateEval["State Transition (operational / degraded / down) + Incident + Outbox"]
+  StateEval --> ReleaseMon["Release Per-Monitor Lease"]
+  ReleaseMon --> Dispatch["Dispatch Due Outbox Notifications"]
+  Dispatch --> ReleaseGlobal["Release Global Lease & Finalize monitoring_runs"]
+```
+
+```mermaid
+stateDiagram-v2
+  [*] --> unknown: New monitor or stale (> 3 x interval)
+  unknown --> operational: Pass within slow threshold
+  unknown --> degraded: Slow pass or transient failure
+  operational --> degraded: Slow response or failure < failure_threshold
+  degraded --> operational: Pass resets failure streak
+  degraded --> down: Consecutive failures >= failure_threshold (Opens Incident)
+  down --> down: Continued failures (No duplicate incident)
+  down --> operational: Consecutive successes >= recovery_threshold (Resolves Incident)
+  down --> degraded: Recovery streak met, response > slow_threshold_ms
+```
+
+### 3. Incident & Notification Outbox Flow
+
+Incidents and notification outbox records are created in the same PostgreSQL transaction so email provider errors never lose an incident or halt monitoring.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Runner as Monitoring Runner
+  participant DB as PostgreSQL (RPC + Outbox)
+  participant Dispatcher as Outbox Dispatcher
+  participant Resend as Resend API
+
+  Runner->>DB: apply_monitor_check_atomic()
+  alt Threshold reached (down) or recovery confirmed
+    DB->>DB: Open or resolve row in incidents
+    DB->>DB: Insert notification_outbox (same transaction, idempotency_key)
+  end
+  Runner->>Dispatcher: dispatchDueNotifications()
+  Dispatcher->>DB: RPC claim_due_notifications() (FOR UPDATE SKIP LOCKED)
+  loop For each claimed item
+    Dispatcher->>Resend: Send email with Idempotency-Key
+    alt Delivery succeeded
+      Dispatcher->>DB: Mark sent + store provider_message_id
+    else Transient failure (< max attempts)
+      Dispatcher->>DB: Requeue pending with exponential backoff
+    else Max attempts reached
+      Dispatcher->>DB: Mark failed + sanitized last_error
+    end
+  end
+```
+
+### 4. Deployment Tracking & Scheduled Service Sleep Management
+
+Deployment intelligence correlates Vercel/Render releases with incidents, while Scheduled Service Sleep pauses checks during planned quiet hours without provider API keys.
+
+```mermaid
+flowchart LR
+  subgraph Deployments["Deployment Tracking (Vercel & Render)"]
+    Bind["Project Bindings (deployment_integrations)"] --> Sync["Monotonic Status Ingestion"]
+    Sync --> DeployRows["deployments Table"]
+    DeployRows --> IncidentCorr["Incident Detail Timing Correlation"]
+    DeployRows --> DeployAlerts["deployment_failed / succeeded / canceled Outbox"]
+  end
+
+  subgraph Sleep["Scheduled Service Sleep (Provider-Independent)"]
+    Sched["service_sleep_schedules (daily/weekly/monthly/one_time)"] --> Coord["Sleep Coordinator (max_concurrent_sleeping = 1)"]
+    Coord -->|"Active Window"| Sleeping["Monitor: sleeping (Checks Suppressed, Stale Excluded)"]
+    Sleeping -->|"Window Ends / Emergency Resume"| Warmup["Monitor: warming_up (Cold-Start Errors Non-Fatal)"]
+    Warmup -->|"now >= warmup_until"| Active["Monitor: active (Normal Monitoring Resumed)"]
+    Sleeping --> Coverage["24h/7d/30d Coverage Denominator Excludes Planned Sleep"]
+  end
+```
+
+### 5. Database Relationships & Security Boundaries
+
+All tables live in `public` with Row Level Security (RLS) enforced against `owner_access_control` (`OWNER_EMAIL`), while background jobs use server-only `SUPABASE_SECRET_KEY` and sanitized projections.
+
+```mermaid
+erDiagram
+  owner_access_control ||--o{ projects : "RLS single-owner"
+  projects ||--o{ monitors : contains
+  projects ||--o{ deployment_integrations : binds
+  projects ||--o{ maintenance_windows : schedules
+  projects ||--o{ service_sleep_schedules : configures
+  monitors ||--o{ monitor_checks : records
+  monitors ||--o{ incidents : opens
+  monitors }o--o{ service_sleep_schedules : "service_sleep_schedule_monitors"
+  monitoring_runs ||--o{ monitor_checks : tracks
+  incidents ||--o{ notification_outbox : enqueues
+  deployment_integrations ||--o{ deployments : ingests
+  deployments ||--o{ notification_outbox : notifies
+  service_sleep_schedules ||--o{ service_sleep_occurrences : materializes
+  service_sleep_schedules ||--o{ service_sleep_lifecycle_events : audits
+```
+
+| Boundary | Enforcement Mechanism |
+| --- | --- |
+| **Dashboard & Mutations** | Supabase Auth session verified against `OWNER_EMAIL` + PostgreSQL RLS (`owner_access_control`) |
+| **Internal Cron Trigger** | `POST /api/internal/monitor/run` requires `Authorization: Bearer $MONITOR_CRON_SECRET` stored in Supabase Vault, timing-safe comparison, payload rejection (`> 256` bytes), and database leases |
+| **Outbound HTTP Checks** | `src/server/monitoring/url-safety.ts` blocks non-HTTP(S), URL credentials, localhost, loopback, private/link-local/multicast/metadata IPs (IPv4/IPv6), pins DNS-resolved IPs, and revalidates every redirect hop |
+| **Server-Only Secrets** | `SUPABASE_SECRET_KEY`, `MONITOR_CRON_SECRET`, and `RESEND_API_KEY` are never prefixed with `NEXT_PUBLIC_` and never serialized to client bundles |
+| **Public Status API** | `GET /api/public/v1/status` returns only explicitly published projects/components (`is_public = true`) and strips URLs, credentials, owner identity, and raw errors |
 
 ---
 
@@ -46,7 +206,7 @@ bun install
 
 ### 2. Configure environment variables
 
-Copy `.env.example` to `.env.local` and fill in your real values:
+Copy `.env.example` to `.env.local` and fill in your values:
 
 ```bash
 cp .env.example .env.local
@@ -55,28 +215,28 @@ cp .env.example .env.local
 | Variable | Visibility | Purpose |
 | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Public | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Public | Supabase publishable/anon key |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Public | Supabase publishable/anon key for browser-safe auth flows |
 | `SUPABASE_SECRET_KEY` | Server-only | Canonical server-only Supabase secret key for monitoring & RPCs (`SUPABASE_SERVICE_ROLE_KEY` supported temporarily as a deprecated fallback) |
-| `OWNER_EMAIL` | Server-only | Authorized single-owner confirmed email (matches Supabase Auth user + PostgreSQL RLS) |
-| `APP_BASE_URL` | Server-only | Canonical public HTTPS URL (required in production) used in email alert links |
+| `OWNER_EMAIL` | Server-only | Authorized single-owner confirmed email (matches Supabase Auth user + `owner_access_control`) |
+| `APP_BASE_URL` | Server-only | Canonical public HTTPS URL (required in production) used in email alert links & canonical metadata |
 | `MONITOR_CRON_SECRET` | Server-only | High-entropy secret (`openssl rand -hex 32`, min 16 chars) required in production when scheduling is enabled |
-| `ENABLE_SCHEDULED_MONITORING` | Server-only | Set to `false` only to intentionally disable `POST /api/internal/monitor/run` (default: enabled) |
-| `RESEND_API_KEY` | Server-only | Resend API key for outage/recovery/deployment/test emails |
+| `ENABLE_SCHEDULED_MONITORING` | Server-only | Set to `false` only to intentionally disable `POST /api/internal/monitor/run` (default: `true`) |
+| `RESEND_API_KEY` | Server-only | Resend API key for outage, recovery, deployment, and test emails |
 | `ALERT_FROM_EMAIL` | Server-only | Verified sender address in Resend |
 | `ADMIN_ALERT_EMAIL` | Server-only | Default alert recipient email (falls back to `OWNER_EMAIL` when omitted) |
 
 ### 3. Apply Supabase PostgreSQL migrations
 
-Execute the sequential SQL migrations in order in the Supabase SQL Editor (or via Supabase CLI `supabase db push`):
+Execute the sequential SQL migrations in order in the **Supabase SQL Editor** (or via `supabase db push`):
 
-1. `supabase/migrations/202611280001_initial_schema.sql`
-2. `supabase/migrations/202611280002_rpc_and_rls.sql`
-3. `supabase/migrations/202611280003_hardening_rpc_analytics_rls.sql`
-4. `supabase/migrations/202611290004_deployments_maintenance_organization.sql`
-5. `supabase/migrations/202612060005_service_sleep_management.sql`
-6. `supabase/migrations/202612060006_generalize_sleep_scheduling.sql`
+1. [`supabase/migrations/202611280001_initial_schema.sql`](./supabase/migrations/202611280001_initial_schema.sql)
+2. [`supabase/migrations/202611280002_rpc_and_rls.sql`](./supabase/migrations/202611280002_rpc_and_rls.sql)
+3. [`supabase/migrations/202611280003_hardening_rpc_analytics_rls.sql`](./supabase/migrations/202611280003_hardening_rpc_analytics_rls.sql)
+4. [`supabase/migrations/202611290004_deployments_maintenance_organization.sql`](./supabase/migrations/202611290004_deployments_maintenance_organization.sql)
+5. [`supabase/migrations/202612060005_service_sleep_management.sql`](./supabase/migrations/202612060005_service_sleep_management.sql)
+6. [`supabase/migrations/202612060006_generalize_sleep_scheduling.sql`](./supabase/migrations/202612060006_generalize_sleep_scheduling.sql)
 
-Then configure your single-owner account in **Supabase Auth → Users** using the exact email configured in `OWNER_EMAIL`, ensure the account email is confirmed, and disable public sign-ups in **Supabase Auth → Providers / Settings**.
+Then configure your single-owner account in **Supabase Auth → Users** using the exact email in `OWNER_EMAIL`, confirm the email, and disable public sign-ups in **Supabase Auth → Providers / Settings**.
 
 ### 4. Start the development server
 
@@ -84,15 +244,15 @@ Then configure your single-owner account in **Supabase Auth → Users** using th
 bun run dev
 ```
 
-Open `http://localhost:3000`. If Supabase environment variables are not configured yet, PulseWatch automatically opens `/setup`.
+Open `http://localhost:3000`. If Supabase environment variables or migrations are not ready yet, PulseWatch automatically routes to `/setup` (the Infrastructure Preflight Console).
 
 ---
 
 ## Production Deployment (Vercel + Supabase Cron)
 
 1. Push the repository to GitHub and import it in **Vercel** (standard Next.js preset).
-2. Add all required production environment variables from `.env.example` in Vercel Project Settings (`SUPABASE_SECRET_KEY`, `OWNER_EMAIL`, `APP_BASE_URL`, `MONITOR_CRON_SECRET`, plus Resend configuration). Keep server secrets strictly non-public.
-3. Deploy and verify:
+2. Add all required production environment variables from `.env.example` in Vercel Project Settings (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `OWNER_EMAIL`, `APP_BASE_URL`, `MONITOR_CRON_SECRET`, and Resend variables). Keep server secrets strictly non-public.
+3. Deploy and verify the health probes:
    - `GET https://<your-domain>/api/health/live` returns `200`
    - `GET https://<your-domain>/api/health/ready` returns `200` with `{ "ready": true, "status": "ready" }`
 4. Open the **Supabase SQL Editor** and follow [`supabase/cron_setup.sql`](./supabase/cron_setup.sql):
@@ -100,8 +260,18 @@ Open `http://localhost:3000`. If Supabase environment variables are not configur
    - Upsert your `OWNER_EMAIL` into `public.owner_access_control`.
    - Upsert `pulsewatch_app_base_url` and `pulsewatch_monitor_cron_secret` in Supabase Vault.
    - Run the idempotent `$do$` scheduling block to register `pulsewatch-monitor-every-minute` (`* * * * *`) calling `POST /api/internal/monitor/run`.
+   - Optionally enable the daily 30-day `monitor_checks` retention cleanup job (`pulsewatch-prune-old-checks`).
    - Run the verification queries against `cron.job`, `cron.job_run_details`, `net._http_response`, and `public.monitoring_runs`.
-5. Verify authenticated `GET https://<your-domain>/api/health` (using owner session cookie or `Authorization: Bearer $MONITOR_CRON_SECRET`) reports `scheduler.status: "healthy"` after at least one real cron run completes, and send a live test email from `/settings` to verify Resend delivery.
+5. Verify authenticated `GET https://<your-domain>/api/health` (using an owner session cookie or `Authorization: Bearer $MONITOR_CRON_SECRET`) reports `scheduler.status: "healthy"` after a real cron run completes, and send a live test email from `/settings` to verify Resend delivery.
+
+---
+
+## Indexing & Privacy Policy
+
+PulseWatch is a private, single-owner monitoring dashboard:
+
+- Private routes (`/dashboard`, `/projects`, `/deployments`, `/scheduling`, `/incidents`, `/settings`, `/setup`, `/login`) and internal/health APIs are excluded from `robots.txt`, omitted from `sitemap.xml`, and configured with `noindex, nofollow`.
+- Only `GET /api/public/v1/status` is intentionally public, returning sanitized status summaries for explicitly published projects and components.
 
 ---
 

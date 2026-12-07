@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { CopyButton } from "@/components/shared/copy-button";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
+import { PRIVATE_NOINDEX_ROBOTS } from "@/lib/seo";
 import { getEnvReadiness } from "@/server/env";
 import { getOperationalHealthSummary } from "@/server/health/status";
 import { isMissingSchemaError } from "@/server/repositories/pulsewatch-repository";
@@ -23,6 +24,7 @@ export const metadata: Metadata = {
   title: "Environment & Infrastructure Setup",
   description:
     "Verify database connectivity, scheduled monitoring, and alert delivery readiness in the PulseWatch setup console.",
+  robots: PRIVATE_NOINDEX_ROBOTS,
 };
 
 export default async function SetupPage() {

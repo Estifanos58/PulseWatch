@@ -1,15 +1,15 @@
 import type { MetadataRoute } from "next";
-import { resolveSiteUrl } from "@/lib/seo";
+import { resolveProductionSiteUrl } from "@/lib/seo";
 
 export default function robots(): MetadataRoute.Robots {
-  const siteUrl = resolveSiteUrl();
+  const productionUrl = resolveProductionSiteUrl();
 
   return {
     rules: [
       {
         userAgent: "*",
-        allow: [
-          "/",
+        allow: ["/api/public/"],
+        disallow: [
           "/dashboard",
           "/projects",
           "/deployments",
@@ -17,11 +17,17 @@ export default function robots(): MetadataRoute.Robots {
           "/incidents",
           "/settings",
           "/setup",
+          "/login",
+          "/api/internal/",
+          "/api/health",
         ],
-        disallow: ["/api/internal/", "/api/health/"],
       },
     ],
-    sitemap: `${siteUrl}/sitemap.xml`,
-    host: siteUrl,
+    ...(productionUrl
+      ? {
+          sitemap: `${productionUrl}/sitemap.xml`,
+          host: productionUrl,
+        }
+      : {}),
   };
 }
