@@ -17,15 +17,37 @@ export const NON_USER_RENDER_SUSPENDERS = new Set([
   "stuck_crashlooping",
 ]);
 
-const KNOWN_NON_RENDER_HOST_SUFFIXES = [
+export const KNOWN_NON_RENDER_HOST_SUFFIXES = [
   ".vercel.app",
   ".vercel.com",
   ".netlify.app",
+  ".netlify.com",
   ".pages.dev",
+  ".workers.dev",
   ".github.io",
+  ".gitlab.io",
   ".fly.dev",
   ".up.railway.app",
+  ".railway.app",
+  ".herokuapp.com",
+  ".azurewebsites.net",
+  ".appspot.com",
+  ".cloudfront.net",
+  ".amplifyapp.com",
+  ".replit.app",
+  ".glitch.me",
+  ".deno.dev",
+  ".koyeb.app",
 ];
+
+function normalizeServiceHostname(targetUrl: string): string | null {
+  try {
+    const host = new URL(targetUrl).hostname.toLowerCase();
+    return host ? host.replace(/^www\./, "") : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface RenderRateLimitInfo {
   limit: number | null;
@@ -68,7 +90,7 @@ export function isValidRenderServiceId(serviceId: string | null | undefined): bo
 /**
  * Validates that a selected monitor set is strictly compatible with a Render
  * deployment integration in Render API mode so unrelated projects, third-party
- * frontends, or Vercel sites are never mis-linked to Render suspend actions.
+ * frontends, or Vercel/Netlify/Railway sites are never mis-linked to Render suspend actions.
  */
 export function validateRenderApiScheduleTargets(params: {
   projectId: string;
@@ -81,7 +103,9 @@ export function validateRenderApiScheduleTargets(params: {
   >;
   otherActiveRenderApiSchedules?: Array<{
     id: string;
+    project_id?: string;
     deployment_integration_id: string | null;
+    provider_service_id?: string | null;
     monitor_ids: string[];
   }>;
   currentScheduleId?: string;
@@ -125,6 +149,8 @@ export function validateRenderApiScheduleTargets(params: {
     };
   }
 
+  const normalizedHosts = new Set<string>();
+
   for (const m of selectedMonitors) {
     if (m.project_id !== projectId) {
       return {
@@ -133,11 +159,12 @@ export function validateRenderApiScheduleTargets(params: {
       };
     }
 
-    let hostname = "";
-    try {
-      hostname = new URL(m.target_url).hostname.toLowerCase();
-    } catch {
-      hostname = "";
+    const hostname = normalizeServiceHostname(m.target_url);
+    if (!hostname) {
+      return {
+        ok: false,
+        error: `Monitor "${m.name}" does not have a valid URL hostname for Render API association.`,
+      };
     }
 
     if (KNOWN_NON_RENDER_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))) {
@@ -153,12 +180,36 @@ export function validateRenderApiScheduleTargets(params: {
         error: `Frontend monitor "${m.name}" cannot be linked to a Render API suspend schedule unless hosted on *.onrender.com. Select only the backend or health monitor(s) running on "${integration.display_label}".`,
       };
     }
+
+    normalizedHosts.add(hostname);
+  }
+
+  if (normalizedHosts.size > 1) {
+    return {
+      ok: false,
+      error: `All monitors in a single Render API schedule must target the same service hostname (found: ${Array.from(normalizedHosts).join(", ")}). Create separate schedules for distinct services.`,
+    };
   }
 
   if (params.otherActiveRenderApiSchedules) {
     const selectedSet = new Set(selectedMonitors.map((m) => m.id));
     for (const other of params.otherActiveRenderApiSchedules) {
       if (other.id === params.currentScheduleId) continue;
+
+      if (
+        other.provider_service_id &&
+        other.provider_service_id === integration.provider_project_id &&
+        ((other.project_id && other.project_id !== projectId) ||
+          (other.deployment_integration_id &&
+            other.deployment_integration_id !== integration.id))
+      ) {
+        return {
+          ok: false,
+          error:
+            "This Render service is already bound to another active Render API sleep schedule. Keep only one active Render API schedule per Render service.",
+        };
+      }
+
       if (
         other.deployment_integration_id &&
         other.deployment_integration_id !== integration.id

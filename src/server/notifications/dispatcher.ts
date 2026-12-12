@@ -7,8 +7,10 @@ import {
   renderDeploymentNotificationEmail,
   renderIncidentOpenedEmail,
   renderIncidentResolvedEmail,
+  renderSleepProviderFailureEmail,
   type DeploymentEmailPayload,
   type IncidentEmailPayload,
+  type SleepProviderFailureEmailPayload,
 } from "@/server/notifications/outbox";
 import {
   sendEmailViaResend,
@@ -104,6 +106,37 @@ function buildEmailFromOutboxItem(
     return renderDeploymentNotificationEmail(item.event_type, deployData);
   }
 
+  if (item.event_type === "sleep_provider_failed") {
+    const providerData: SleepProviderFailureEmailPayload = {
+      providerActionId: item.provider_action_id ?? item.id,
+      projectId: String(payload.project_id ?? ""),
+      projectName: String(payload.project_name ?? "Monitored Project"),
+      scheduleName: String(payload.schedule_name ?? "Service Sleep Schedule"),
+      integrationLabel:
+        typeof payload.integration_label === "string"
+          ? payload.integration_label
+          : null,
+      actionType: payload.action_type === "suspend" ? "suspend" : "resume",
+      triggerSource: String(payload.trigger_source ?? "reconciliation"),
+      httpStatus:
+        typeof payload.http_status === "number" ? payload.http_status : null,
+      lastProviderState:
+        typeof payload.last_provider_state === "string"
+          ? payload.last_provider_state
+          : null,
+      suspenders: Array.isArray(payload.suspenders)
+        ? payload.suspenders.filter((s): s is string => typeof s === "string")
+        : [],
+      errorMessage: String(
+        payload.error_message ?? "Render provider action failed."
+      ),
+      failedAt: String(payload.failed_at ?? item.created_at),
+      appBaseUrl,
+    };
+
+    return renderSleepProviderFailureEmail(providerData);
+  }
+
   const emailData: IncidentEmailPayload = {
     incidentId: item.incident_id ?? item.id,
     projectName: String(payload.project_name ?? "Monitored Project"),
@@ -168,7 +201,11 @@ export async function dispatchDueNotifications(options?: {
     updateErrors: 0,
   };
 
-  const { data: claimedRows, error: claimError } = await storage.claimDue(limit);
+  const claimResponse = await storage.claimDue(limit);
+  if (!claimResponse) {
+    return summary;
+  }
+  const { data: claimedRows, error: claimError } = claimResponse;
 
   if (claimError) {
     logStructured("error", "outbox_claim_failed", {

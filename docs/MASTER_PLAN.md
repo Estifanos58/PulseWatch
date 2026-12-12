@@ -1163,14 +1163,14 @@ Deliver:
 - Dual sleep modes: default provider-independent **Passive** sleep (pauses checks across any hosting platform without provider credentials) plus opt-in **Render API** suspend/resume (`RENDER_API_KEY` server-only, bound to verified Render service integrations with strict non-Render frontend guards).
 - Daily, weekly, monthly, and one-time recurrence with IANA timezone & DST support and duration presets/custom hours.
 - Global sleep coordinator (`max_concurrent_sleeping = 1` default), automatic nighttime slot staggering, and 7-day conflict detection.
-- Durable cron-driven lifecycle (`active` -> `suspending` -> `sleeping` -> `resuming` -> `warming_up` -> `active`) backed by an idempotent provider-action queue, explicit `GET` state verification, rate-limit backoff, and safe recovery on errors, pauses, or deletion.
-- Dedicated `/scheduling` Service Scheduling workspace with 7-day preview timeline, Render Provider Action Queue, verify/retry controls, emergency resume, pause/resume, skip next window, and lifecycle audit log.
+- Durable cron-driven lifecycle (`active` -> `suspending` -> `sleeping` -> `resuming` -> `warming_up` -> `active`) backed by an advisory-locked, lease-enforced provider-action queue (`claim_sleep_provider_action` / `claim_due_sleep_provider_actions`), pre-suspend inspection to avoid overwriting manual or admin suspensions, explicit `GET` state verification (`not_suspended` + no blockers), persistent 15-minute failed-resume reconciliation, rate-limit backoff, and owner `sleep_provider_failed` email alerts.
+- Dedicated `/scheduling` Service Scheduling workspace with 7-day preview timeline, Render Provider Action Queue, failure alerts, verify/retry controls, emergency resume, pause/resume, skip next window, and lifecycle audit log.
 - Analytics coverage exclusion and `plannedSleepMinutes` reporting.
 
 Acceptance:
 
 - Sleeping and transitioning monitors do not receive scheduled checks or trigger false outage incidents/stale warnings.
-- Render API schedules confirm actual provider state before entering `sleeping` or `warming_up` and never leave a service unintentionally suspended on pause, disable, deletion, or window expiration.
+- Render API schedules inspect existing Render suspenders before suspending, confirm actual provider state before entering `sleeping` or `warming_up`, serialize all owner/cron provider transitions through atomic queue leases, count `resuming` services against the global concurrency cap, and never abandon failed resumes or leave services suspended on pause, disable, deletion, or window expiration.
 - Concurrency limits are enforced both at slot planning time and atomically at runtime.
 - Planned sleep periods are accounted for separately in coverage denominators and UI labels.
 

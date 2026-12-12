@@ -6,7 +6,7 @@ import {
   type SleepProviderActionTrigger,
   type SleepProviderActionType,
 } from "@/lib/constants/monitoring";
-import { getRenderApiKey } from "@/server/env";
+import { getAdminAlertEmail, getRenderApiKey } from "@/server/env";
 import {
   createRenderApiClient,
   getBlockingNonUserSuspenders,
@@ -42,9 +42,11 @@ export function isMissingProviderQueueSchemaError(
   return (
     error.code === "42P01" ||
     error.code === "42883" ||
+    error.code === "42703" ||
     error.code === "PGRST202" ||
+    error.code === "PGRST204" ||
     error.code === "PGRST205" ||
-    /Could not find the (table|function) .* in the schema cache|relation .* does not exist|function .* does not exist|column .* does not exist/i.test(
+    /Could not find the .* (table|function|column) .* in the schema cache|Could not find the '.*' column .* in the schema cache|relation .* does not exist|function .* does not exist|column .* does not exist/i.test(
       error.message ?? ""
     )
   );
@@ -64,8 +66,8 @@ export async function enqueueSleepProviderAction(params: {
 }): Promise<{ id: string } | null> {
   const nowIso = new Date(params.nowMs ?? Date.now()).toISOString();
 
-  if (params.actionType === "resume" && params.scheduleId) {
-    // Prevent stale queued suspends from ever racing behind a resume
+  if (params.actionType === "resume") {
+    // Prevent any stale queued suspends for the same Render service from racing behind a resume
     await params.admin
       .from("service_sleep_provider_actions")
       .update({
@@ -74,7 +76,7 @@ export async function enqueueSleepProviderAction(params: {
         lease_expires_at: null,
         last_error: `Canceled because ${params.triggerSource} requested service resume.`,
       })
-      .eq("schedule_id", params.scheduleId)
+      .eq("provider_service_id", params.providerServiceId)
       .eq("action_type", "suspend")
       .in("status", ["pending", "awaiting_confirmation"]);
   }
@@ -171,6 +173,108 @@ async function insertLifecycleEvent(params: {
     summary: params.summary,
     details: params.details ?? {},
   });
+}
+
+async function enqueueSleepProviderFailureNotification(params: {
+  admin: SupabaseClient;
+  action: ServiceSleepProviderActionRecord;
+  schedule: ServiceSleepScheduleRecord | null;
+  httpStatus: number | null;
+  providerState?: RenderSuspendState | null;
+  suspenders?: string[];
+  errorMessage: string;
+  nowMs: number;
+}): Promise<void> {
+  const { admin, action, schedule, nowMs } = params;
+  const nowIso = new Date(nowMs).toISOString();
+
+  try {
+    const settingsQuery = await admin
+      .from("notification_settings")
+      .select("alert_email")
+      .eq("id", "owner")
+      .maybeSingle();
+
+    const recipient =
+      (settingsQuery?.data as { alert_email?: string | null } | null)
+        ?.alert_email?.trim() ||
+      getAdminAlertEmail() ||
+      null;
+
+    if (!recipient) {
+      logStructured("warn", "sleep_provider_failure_no_recipient", {
+        providerActionId: action.id,
+        actionType: action.action_type,
+      });
+      return;
+    }
+
+    let projectName = "Project";
+    let integrationLabel: string | null = null;
+
+    const projRes = await admin
+      .from("projects")
+      .select("name")
+      .eq("id", action.project_id)
+      .maybeSingle();
+    if ((projRes?.data as { name?: string } | null)?.name) {
+      projectName = (projRes.data as { name: string }).name;
+    }
+
+    if (action.deployment_integration_id) {
+      const intRes = await admin
+        .from("deployment_integrations")
+        .select("display_label")
+        .eq("id", action.deployment_integration_id)
+        .maybeSingle();
+      integrationLabel =
+        (intRes?.data as { display_label?: string | null } | null)
+          ?.display_label ?? null;
+    }
+
+    const { error } = await admin.from("notification_outbox").upsert(
+      {
+        incident_id: null,
+        deployment_id: null,
+        provider_action_id: action.id,
+        event_type: "sleep_provider_failed",
+        channel: "email",
+        recipient,
+        idempotency_key: `sleep_provider_failed:${action.id}`,
+        delivery_status: "pending",
+        next_attempt_at: nowIso,
+        payload: {
+          project_id: action.project_id,
+          project_name: projectName,
+          schedule_id: schedule?.id ?? action.schedule_id,
+          schedule_name:
+            schedule?.name ?? integrationLabel ?? "Removed Sleep Schedule",
+          integration_label: integrationLabel,
+          action_type: action.action_type,
+          trigger_source: action.trigger_source,
+          http_status: params.httpStatus,
+          last_provider_state:
+            params.providerState ?? action.last_provider_state,
+          suspenders: params.suspenders ?? action.last_suspenders ?? [],
+          error_message: params.errorMessage,
+          failed_at: nowIso,
+        },
+      },
+      { onConflict: "idempotency_key", ignoreDuplicates: true }
+    );
+
+    if (error && !isMissingProviderQueueSchemaError(error)) {
+      logStructured("warn", "sleep_provider_outbox_enqueue_failed", {
+        providerActionId: action.id,
+        error: error.message,
+      });
+    }
+  } catch (err) {
+    logStructured("warn", "sleep_provider_outbox_enqueue_exception", {
+      providerActionId: action.id,
+      error: sanitizeErrorMessage(err),
+    });
+  }
 }
 
 async function applyConfirmedSuspend(params: {
@@ -536,7 +640,19 @@ async function handleActionFailure(params: {
       run_id: runId,
       http_status: params.httpStatus,
       attempt_count: nextAttemptCount,
+      suspenders: params.suspenders ?? action.last_suspenders ?? [],
     },
+  });
+
+  await enqueueSleepProviderFailureNotification({
+    admin,
+    action,
+    schedule,
+    httpStatus: params.httpStatus,
+    providerState: params.providerState,
+    suspenders: params.suspenders,
+    errorMessage: safeErr,
+    nowMs,
   });
 }
 
@@ -637,6 +753,144 @@ export async function processSingleProviderAction(params: {
 
   let acceptedAt = action.accepted_at;
   let lastHttpStatus: number | null = action.last_http_status;
+
+  // Pre-flight Render inspection BEFORE calling POST /suspend or POST /resume:
+  // 1) For suspend: never take ownership of a service already suspended manually
+  //    or by Render for billing/administrative/crashloop reasons.
+  // 2) For background reconciliation resume: inspect GET first so Render API
+  //    rate limits aren't burned when the service is already awake or admin-blocked.
+  if (!acceptedAt) {
+    if (action.action_type === "suspend") {
+      const preInspect = await client.getService(action.provider_service_id, apiKey);
+      if (!preInspect.ok || !preInspect.service) {
+        await handleActionFailure({
+          admin,
+          action,
+          schedule,
+          httpStatus: preInspect.httpStatus,
+          errorMessage:
+            preInspect.errorMessage ??
+            "Unable to inspect Render service state before suspending.",
+          retryable: preInspect.retryable,
+          rateLimited: preInspect.rateLimited,
+          retryAfterMs: preInspect.retryAfterMs,
+          nextAttemptCount: nextAttempt,
+          runId,
+          nowMs,
+        });
+        return {
+          outcome:
+            preInspect.retryable && nextAttempt < action.max_attempts
+              ? "retry_scheduled"
+              : "failed",
+        };
+      }
+
+      const preSvc = preInspect.service;
+      if (preSvc.type === "static_site") {
+        await handleActionFailure({
+          admin,
+          action,
+          schedule,
+          httpStatus: preInspect.httpStatus,
+          providerState: preSvc.suspended,
+          suspenders: preSvc.suspenders,
+          errorMessage:
+            "Render static sites cannot be suspended via the Render API. Switch this schedule to Passive mode.",
+          retryable: false,
+          rateLimited: false,
+          retryAfterMs: null,
+          nextAttemptCount: nextAttempt,
+          runId,
+          nowMs,
+        });
+        return { outcome: "failed" };
+      }
+
+      if (preSvc.suspended === "suspended" || preSvc.suspenders.length > 0) {
+        const nonUserBlockers = getBlockingNonUserSuspenders(preSvc.suspenders);
+        const alreadyMsg =
+          nonUserBlockers.length > 0
+            ? `Render service is already suspended by Render (${nonUserBlockers.join(", ")}); PulseWatch will not take ownership or resume it automatically.`
+            : `Render service is already suspended externally${preSvc.suspenders.length ? ` (${preSvc.suspenders.join(", ")})` : ""}; PulseWatch will not take ownership of a pre-existing suspension.`;
+
+        await handleActionFailure({
+          admin,
+          action,
+          schedule,
+          httpStatus: preInspect.httpStatus,
+          providerState: preSvc.suspended,
+          suspenders: preSvc.suspenders,
+          errorMessage: alreadyMsg,
+          retryable: false,
+          rateLimited: false,
+          retryAfterMs: null,
+          nextAttemptCount: nextAttempt,
+          runId,
+          nowMs,
+        });
+        return { outcome: "failed" };
+      }
+
+      if (preSvc.suspended === "unknown") {
+        await handleActionFailure({
+          admin,
+          action,
+          schedule,
+          httpStatus: preInspect.httpStatus,
+          providerState: preSvc.suspended,
+          suspenders: preSvc.suspenders,
+          errorMessage:
+            "Render returned an indeterminate suspension state before suspend; deferring for safety.",
+          retryable: true,
+          rateLimited: false,
+          retryAfterMs: null,
+          nextAttemptCount: nextAttempt,
+          runId,
+          nowMs,
+        });
+        return {
+          outcome: nextAttempt < action.max_attempts ? "retry_scheduled" : "failed",
+        };
+      }
+    } else if (action.trigger_source === "reconciliation") {
+      const preInspect = await client.getService(action.provider_service_id, apiKey);
+      if (preInspect.ok && preInspect.service) {
+        const preSvc = preInspect.service;
+        const blockers = getBlockingNonUserSuspenders(preSvc.suspenders);
+        if (preSvc.suspended === "not_suspended" && blockers.length === 0) {
+          await applyConfirmedResume({
+            admin,
+            action,
+            schedule,
+            providerState: preSvc.suspended,
+            suspenders: preSvc.suspenders,
+            runId,
+            nowMs,
+          });
+          return { outcome: "confirmed" };
+        }
+        if (blockers.length > 0) {
+          await handleActionFailure({
+            admin,
+            action,
+            schedule,
+            httpStatus: preInspect.httpStatus,
+            providerState: preSvc.suspended,
+            suspenders: preSvc.suspenders,
+            errorMessage: `Render service resume is blocked by non-user suspender(s): ${blockers.join(", ")}.`,
+            retryable: false,
+            rateLimited: false,
+            retryAfterMs: null,
+            nextAttemptCount: nextAttempt,
+            runId,
+            nowMs,
+          });
+          return { outcome: "failed" };
+        }
+      }
+    }
+  }
 
   // Step A: Execute mutation only if we haven't received 2xx acceptance yet
   if (!acceptedAt) {
@@ -765,19 +1019,6 @@ export async function processSingleProviderAction(params: {
     }
   } else {
     // action_type === "resume"
-    if (service.suspended === "not_suspended") {
-      await applyConfirmedResume({
-        admin,
-        action,
-        schedule,
-        providerState: service.suspended,
-        suspenders: service.suspenders,
-        runId,
-        nowMs,
-      });
-      return { outcome: "confirmed" };
-    }
-
     const blockers = getBlockingNonUserSuspenders(service.suspenders);
     if (blockers.length > 0) {
       await handleActionFailure({
@@ -796,6 +1037,19 @@ export async function processSingleProviderAction(params: {
         nowMs,
       });
       return { outcome: "failed" };
+    }
+
+    if (service.suspended === "not_suspended") {
+      await applyConfirmedResume({
+        admin,
+        action,
+        schedule,
+        providerState: service.suspended,
+        suspenders: service.suspenders,
+        runId,
+        nowMs,
+      });
+      return { outcome: "confirmed" };
     }
   }
 
@@ -984,6 +1238,97 @@ export async function processDueProviderActions(params: {
     awaitingConfirmationCount,
     failedCount,
   };
+}
+
+/**
+ * Atomically claims a specific provider action via `claim_sleep_provider_action`
+ * (advisory-locked per `provider_service_id`), guaranteeing owner-triggered
+ * resumes/retries never execute concurrently alongside cron workers or another
+ * suspend/resume on the same Render service.
+ */
+export async function claimSleepProviderActionById(params: {
+  admin: SupabaseClient;
+  actionId: string;
+  leaseOwner: string;
+  nowMs?: number;
+  leaseTtlSeconds?: number;
+}): Promise<
+  | { claimed: true; action: ServiceSleepProviderActionRecord }
+  | { claimed: false; busy: boolean; error?: string }
+> {
+  const nowIso = new Date(params.nowMs ?? Date.now()).toISOString();
+  const { data, error } = await params.admin.rpc("claim_sleep_provider_action", {
+    p_action_id: params.actionId,
+    p_lease_owner: params.leaseOwner,
+    p_lease_ttl_seconds:
+      params.leaseTtlSeconds ?? SLEEP_DEFAULTS.PROVIDER_ACTION_LEASE_TTL_SECONDS,
+    p_now: nowIso,
+  });
+
+  if (error) {
+    if (isMissingProviderQueueSchemaError(error)) {
+      return {
+        claimed: false,
+        busy: false,
+        error:
+          "Database migration 0007 (202612120007_render_api_sleep_management.sql) must be applied before executing Render provider actions.",
+      };
+    }
+    return {
+      claimed: false,
+      busy: false,
+      error: sanitizeErrorMessage(error.message),
+    };
+  }
+
+  const rows = (data ?? []) as ServiceSleepProviderActionRecord[];
+  if (rows.length === 0) {
+    return { claimed: false, busy: true };
+  }
+  return { claimed: true, action: rows[0] };
+}
+
+export async function claimAndExecuteProviderActionById(params: {
+  admin: SupabaseClient;
+  actionId: string;
+  schedule: ServiceSleepScheduleRecord | null;
+  runId: string;
+  nowMs?: number;
+  apiKey?: string;
+  renderClient?: RenderApiClient;
+}): Promise<{
+  outcome:
+    | "confirmed"
+    | "awaiting_confirmation"
+    | "retry_scheduled"
+    | "failed"
+    | "canceled"
+    | "busy_queued"
+    | "claim_error";
+  error?: string;
+}> {
+  const claim = await claimSleepProviderActionById({
+    admin: params.admin,
+    actionId: params.actionId,
+    leaseOwner: params.runId,
+    nowMs: params.nowMs,
+  });
+
+  if (!claim.claimed) {
+    return claim.busy
+      ? { outcome: "busy_queued" }
+      : { outcome: "claim_error", error: claim.error };
+  }
+
+  return processSingleProviderAction({
+    admin: params.admin,
+    action: claim.action,
+    schedule: params.schedule,
+    runId: params.runId,
+    nowMs: params.nowMs,
+    apiKey: params.apiKey,
+    renderClient: params.renderClient,
+  });
 }
 
 /**

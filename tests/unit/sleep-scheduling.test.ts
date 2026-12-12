@@ -787,5 +787,105 @@ describe("Render API Sleep Mode — Validation, API Client & Suspending/Resuming
     });
     expect(abortPlan.actions[0]?.type).toBe("abort_suspending");
     expect(abortPlan.resumingMonitorIds.has("m-render")).toBe(true);
+
+    // A `resuming` schedule STILL occupies its concurrency slot until Render confirms awake
+    const resumingSchedule = makeSchedule({
+      ...sRender,
+      lifecycle_state: "resuming",
+      current_occurrence_id: "occ-r1",
+    });
+    const resumingBlocksPeer = planLifecycleStep({
+      schedules: [resumingSchedule, sPassive],
+      occurrences: [],
+      maxConcurrentSleeping: 1,
+      nowMs: Date.parse("2026-12-06T01:05:00.000Z"),
+    });
+    expect(
+      resumingBlocksPeer.actions.find((a) => a.scheduleId === "sched-passive")
+        ?.type
+    ).toBe("skip_conflict");
+    expect(resumingBlocksPeer.resumingMonitorIds.has("m-render")).toBe(true);
+  });
+
+  it("rejects mixed service hostnames in one Render API schedule, cross-project srv ID reuse, and extended non-Render PaaS hosts", () => {
+    const projectId = "22222222-2222-4222-8222-222222222222";
+    const renderIntegration = {
+      id: "11111111-1111-4111-8111-111111111111",
+      project_id: projectId,
+      provider: "render" as const,
+      provider_project_id: "srv-abc123def",
+      display_label: "Core API on Render",
+      is_active: true,
+    };
+
+    // Mixed hosts in single Render API schedule -> rejected
+    const multiHostCheck = validateRenderApiScheduleTargets({
+      projectId,
+      integration: renderIntegration,
+      selectedMonitors: [
+        {
+          id: "mon-api",
+          project_id: projectId,
+          name: "API Service",
+          type: "backend",
+          target_url: "https://core-api.onrender.com/health",
+        },
+        {
+          id: "mon-worker",
+          project_id: projectId,
+          name: "Worker Service",
+          type: "backend",
+          target_url: "https://worker-jobs.onrender.com/health",
+        },
+      ],
+    });
+    expect(multiHostCheck.ok).toBe(false);
+    if (!multiHostCheck.ok) {
+      expect(multiHostCheck.error).toMatch(/same service hostname/i);
+    }
+
+    // Extended non-Render PaaS suffix (.railway.app) rejected
+    const railwayCheck = validateRenderApiScheduleTargets({
+      projectId,
+      integration: renderIntegration,
+      selectedMonitors: [
+        {
+          id: "mon-rw",
+          project_id: projectId,
+          name: "Railway Backend",
+          type: "backend",
+          target_url: "https://api-prod.railway.app/health",
+        },
+      ],
+    });
+    expect(railwayCheck.ok).toBe(false);
+
+    // Same Render service ID (`srv-abc123def`) already bound in another project/integration rejected
+    const reuseCheck = validateRenderApiScheduleTargets({
+      projectId,
+      integration: renderIntegration,
+      selectedMonitors: [
+        {
+          id: "mon-api",
+          project_id: projectId,
+          name: "Core API",
+          type: "backend",
+          target_url: "https://core-api.onrender.com/health",
+        },
+      ],
+      otherActiveRenderApiSchedules: [
+        {
+          id: "other-sched",
+          project_id: "99999999-9999-4999-8999-999999999999",
+          deployment_integration_id: "77777777-7777-4777-8777-777777777777",
+          provider_service_id: "srv-abc123def",
+          monitor_ids: ["mon-other"],
+        },
+      ],
+    });
+    expect(reuseCheck.ok).toBe(false);
+    if (!reuseCheck.ok) {
+      expect(reuseCheck.error).toMatch(/already bound/i);
+    }
   });
 });

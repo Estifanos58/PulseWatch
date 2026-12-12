@@ -184,6 +184,7 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
   const [
     settingsRes,
     schedulesRes,
+    sleepModeProbeRes,
     linksRes,
     occurrencesRes,
     eventsRes,
@@ -201,6 +202,10 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
       .from("service_sleep_schedules")
       .select("*")
       .order("created_at", { ascending: true }),
+    admin
+      .from("service_sleep_schedules")
+      .select("sleep_mode")
+      .limit(1),
     admin.from("service_sleep_schedule_monitors").select("*"),
     admin
       .from("service_sleep_occurrences")
@@ -242,7 +247,10 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
     isMissingSleepSchemaError(eventsRes.error);
 
   const providerMigrationRequired =
-    !migrationMissing && isMissingProviderQueueSchemaError(providerActionsRes.error);
+    !migrationMissing &&
+    (isMissingProviderQueueSchemaError(sleepModeProbeRes?.error) ||
+      isMissingProviderQueueSchemaError(providerActionsRes?.error) ||
+      isMissingProviderQueueSchemaError(schedulesRes.error));
 
   const projects = (projectsRes.data ?? []) as ProjectRecord[];
   const projectMap = new Map(projects.map((p) => [p.id, p]));

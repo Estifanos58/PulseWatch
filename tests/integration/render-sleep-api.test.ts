@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ServiceSleepProviderActionRecord,
@@ -24,11 +26,21 @@ vi.mock("next/cache", () => ({
   revalidatePath: (...args: unknown[]) => mockRevalidatePath(...args),
 }));
 
+vi.mock("@/server/notifications/dispatcher", () => ({
+  dispatchDueNotifications: async () => ({
+    claimed: 0,
+    sent: 0,
+    requeued: 0,
+    permanentlyFailed: 0,
+  }),
+}));
+
 import {
   createSleepScheduleAction,
   deleteSleepScheduleAction,
   emergencyResumeSleepScheduleAction,
 } from "@/features/scheduling/actions";
+import { processServiceSleepLifecycle } from "@/server/scheduling/lifecycle";
 import { processSingleProviderAction } from "@/server/scheduling/provider-actions";
 import type { RenderApiClient } from "@/server/scheduling/render-api";
 
@@ -691,6 +703,24 @@ describe("Integration: Render API Suspend/Resume Queue & Safety Recovery", () =>
       return {};
     });
 
+    mockRpc.mockImplementation(async (fnName: string) => {
+      if (fnName === "claim_sleep_provider_action") {
+        return {
+          data: [
+            makeAction({
+              id: "act-del-1",
+              schedule_id: null,
+              occurrence_id: null,
+              action_type: "resume",
+              trigger_source: "schedule_deleted",
+            }),
+          ],
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+
     const delRes = await deleteSleepScheduleAction("sched-render-1");
     expect(delRes.ok).toBe(true);
     expect(deletedScheduleIds).toEqual(["sched-render-1"]);
@@ -700,6 +730,10 @@ describe("Integration: Render API Suspend/Resume Queue & Safety Recovery", () =>
         trigger_source: "schedule_deleted",
         provider_service_id: "srv-core123",
       })
+    );
+    expect(mockRpc).toHaveBeenCalledWith(
+      "claim_sleep_provider_action",
+      expect.objectContaining({ p_action_id: "act-del-1" })
     );
     expect(fetchSpy).toHaveBeenCalledWith(
       "https://api.render.com/v1/services/srv-core123/resume",
@@ -711,6 +745,510 @@ describe("Integration: Render API Suspend/Resume Queue & Safety Recovery", () =>
     );
 
     fetchSpy.mockRestore();
-    void emergencyResumeSleepScheduleAction;
+  });
+
+  it("refuses to take ownership of a Render service already suspended externally and fires pre-suspend GET inspection before POST /suspend", async () => {
+    const suspendCalls: string[] = [];
+    const scheduleUpdates: Array<Record<string, unknown>> = [];
+    const monitorWakeUpdates: unknown[] = [];
+    const outboxInserts: Array<Record<string, unknown>> = [];
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "service_sleep_provider_actions") {
+        return {
+          update: () => ({ eq: async () => ({ error: null }) }),
+        };
+      }
+      if (table === "service_sleep_schedules") {
+        return {
+          update: (p: Record<string, unknown>) => {
+            scheduleUpdates.push(p);
+            return { eq: async () => ({ error: null }) };
+          },
+        };
+      }
+      if (table === "service_sleep_schedule_monitors") {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [{ monitor_id: MON_API }],
+              error: null,
+            }),
+          }),
+        };
+      }
+      if (table === "monitors") {
+        return {
+          update: (p: unknown) => {
+            monitorWakeUpdates.push(p);
+            return { in: () => ({ gt: async () => ({ error: null }) }) };
+          },
+        };
+      }
+      if (table === "service_sleep_occurrences") {
+        return { update: () => ({ eq: async () => ({ error: null }) }) };
+      }
+      if (table === "service_sleep_lifecycle_events") {
+        return { insert: async () => ({ error: null }) };
+      }
+      if (table === "notification_settings") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { alert_email: "owner@example.com" },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "projects") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { name: "API Stack" }, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === "deployment_integrations") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { display_label: "Render Backend" },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "notification_outbox") {
+        return {
+          upsert: async (p: Record<string, unknown>) => {
+            outboxInserts.push(p);
+            return { error: null };
+          },
+        };
+      }
+      return {};
+    });
+
+    const preSuspendedClient: RenderApiClient = {
+      async suspendService(id) {
+        suspendCalls.push(id);
+        throw new Error("POST /suspend must not be called when already suspended!");
+      },
+      async resumeService() {
+        throw new Error("unused");
+      },
+      async getService(id) {
+        return {
+          ok: true,
+          httpStatus: 200,
+          accepted: false,
+          retryable: false,
+          rateLimited: false,
+          retryAfterMs: null,
+          service: {
+            id,
+            name: "core-api",
+            type: "web_service",
+            suspended: "suspended",
+            suspenders: ["user"],
+            plan: "free",
+          },
+          errorCode: null,
+          errorMessage: null,
+        };
+      },
+    };
+
+    const res = await processSingleProviderAction({
+      admin: { from: mockFrom, rpc: mockRpc } as never,
+      action: makeAction({ action_type: "suspend", trigger_source: "cron_start" }),
+      schedule: makeRenderSchedule({ lifecycle_state: "suspending" }),
+      runId: "run-precheck",
+      apiKey: "rnd_live_key",
+      renderClient: preSuspendedClient,
+    });
+
+    expect(res.outcome).toBe("failed");
+    expect(suspendCalls).toHaveLength(0);
+    expect(scheduleUpdates).toContainEqual(
+      expect.objectContaining({ lifecycle_state: "active" })
+    );
+    expect(monitorWakeUpdates.length).toBeGreaterThan(0);
+    expect(outboxInserts).toContainEqual(
+      expect.objectContaining({
+        event_type: "sleep_provider_failed",
+        recipient: "owner@example.com",
+      })
+    );
+  });
+
+  it("serializes Emergency Resume via claim_sleep_provider_action without duplicate Render API calls when another worker holds the lease", async () => {
+    process.env.RENDER_API_KEY = "rnd_live_key";
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    mockRpc.mockImplementation(async (fnName: string) => {
+      if (fnName === "claim_sleep_provider_action") {
+        // Empty array = lease busy on this provider_service_id
+        return { data: [], error: null };
+      }
+      return { data: null, error: null };
+    });
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "service_sleep_schedules") {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({
+                data: makeRenderSchedule({ lifecycle_state: "sleeping" }),
+                error: null,
+              }),
+            }),
+            order: async () => ({ data: [], error: null }),
+          }),
+          update: () => ({ eq: async () => ({ error: null }) }),
+        };
+      }
+      if (table === "deployment_integrations") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: INT_ID,
+                  project_id: PROJECT_ID,
+                  provider: "render",
+                  provider_project_id: "srv-core123",
+                  display_label: "Render Backend",
+                  is_active: true,
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "service_sleep_occurrences") {
+        return {
+          update: () => ({ eq: async () => ({ error: null }) }),
+          select: () => ({ eq: async () => ({ data: [], error: null }) }),
+        };
+      }
+      if (table === "service_sleep_provider_actions") {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                in: () => ({
+                  order: () => ({
+                    limit: () => ({
+                      maybeSingle: async () => ({
+                        data: { id: "act-existing-resume" },
+                        error: null,
+                      }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "service_sleep_lifecycle_events") {
+        return { insert: async () => ({ error: null }) };
+      }
+      if (table === "sleep_coordinator_settings") {
+        return {
+          select: () => ({
+            eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+          }),
+        };
+      }
+      return {};
+    });
+
+    const res = await emergencyResumeSleepScheduleAction("sched-render-1");
+    expect(res.ok).toBe(true);
+    expect(res.data?.providerOutcome).toBe("busy_queued");
+    expect(mockRpc).toHaveBeenCalledWith(
+      "claim_sleep_provider_action",
+      expect.objectContaining({ p_action_id: "act-existing-resume" })
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockRestore();
+  });
+
+  it("reconciles permanently failed resumes after cooldown even when schedule_id is null (deleted schedule)", async () => {
+    const nowMs = Date.parse("2026-12-12T10:00:00.000Z");
+    const oldFailedIso = new Date(nowMs - 20 * 60_000).toISOString();
+    const enqueuedReconciliations: Array<Record<string, unknown>> = [];
+    const failedAction = makeAction({
+      id: "act-failed-del",
+      schedule_id: null,
+      occurrence_id: null,
+      action_type: "resume",
+      trigger_source: "schedule_deleted",
+      status: "failed",
+      attempt_count: 8,
+      updated_at: oldFailedIso,
+      created_at: oldFailedIso,
+    });
+
+    mockRpc.mockImplementation(async (fnName: string) => {
+      if (fnName === "claim_due_sleep_provider_actions") {
+        return { data: [], error: null };
+      }
+      return { data: null, error: null };
+    });
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "sleep_coordinator_settings") {
+        return {
+          select: () => ({
+            eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+          }),
+        };
+      }
+      if (table === "service_sleep_schedules") {
+        return { select: () => ({ order: async () => ({ data: [], error: null }) }) };
+      }
+      if (table === "service_sleep_schedule_monitors") {
+        return { select: async () => ({ data: [], error: null }) };
+      }
+      if (table === "service_sleep_occurrences") {
+        return { select: () => ({ or: async () => ({ data: [], error: null }) }) };
+      }
+      if (table === "service_sleep_provider_actions") {
+        return {
+          select: () => ({
+            order: () => ({
+              limit: async () => ({ data: [failedAction], error: null }),
+            }),
+          }),
+          update: () => ({
+            eq: () => ({
+              eq: () => ({
+                in: async () => ({ error: null }),
+              }),
+            }),
+          }),
+          upsert: (payload: Record<string, unknown>) => {
+            enqueuedReconciliations.push(payload);
+            return {
+              select: () => ({
+                maybeSingle: async () => ({
+                  data: { id: "act-reconcile-1" },
+                  error: null,
+                }),
+              }),
+            };
+          },
+        };
+      }
+      if (table === "service_sleep_lifecycle_events") {
+        return { insert: async () => ({ error: null }) };
+      }
+      return {};
+    });
+
+    await processServiceSleepLifecycle({
+      admin: { from: mockFrom, rpc: mockRpc } as never,
+      runId: "cron-reconcile",
+      nowMs,
+    });
+
+    expect(enqueuedReconciliations).toContainEqual(
+      expect.objectContaining({
+        schedule_id: null,
+        provider_service_id: "srv-core123",
+        action_type: "resume",
+        trigger_source: "reconciliation",
+      })
+    );
+  });
+
+  it("handles missing sleep_mode column (unmigrated 0007 schema cache) gracefully for Passive schedules while blocking Render API mode", async () => {
+    const insertCalls: Array<Record<string, unknown>> = [];
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "projects") {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({
+                data: { id: PROJECT_ID, name: "API Stack", archived_at: null },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "monitors") {
+        return {
+          select: () => ({
+            in: async () => ({
+              data: [
+                {
+                  id: MON_API,
+                  project_id: PROJECT_ID,
+                  name: "Backend Health",
+                  type: "health",
+                  target_url: "https://api.onrender.com/health",
+                },
+              ],
+              error: null,
+            }),
+          }),
+        };
+      }
+      if (table === "service_sleep_schedules") {
+        return {
+          insert: (payload: Record<string, unknown>) => {
+            insertCalls.push(payload);
+            return {
+              select: () => ({
+                single: async () => {
+                  if ("sleep_mode" in payload) {
+                    return {
+                      data: null,
+                      error: {
+                        code: "PGRST204",
+                        message:
+                          "Could not find the 'sleep_mode' column of 'service_sleep_schedules' in the schema cache",
+                      },
+                    };
+                  }
+                  return {
+                    data: makeRenderSchedule({
+                      id: "sched-passive-legacy",
+                      deployment_integration_id: null,
+                      name: "Passive Fallback",
+                    }),
+                    error: null,
+                  };
+                },
+              }),
+            };
+          },
+          select: () => ({
+            eq: () => ({
+              eq: async () => ({
+                data: null,
+                error: {
+                  code: "PGRST204",
+                  message:
+                    "Could not find the 'sleep_mode' column of 'service_sleep_schedules' in the schema cache",
+                },
+              }),
+              single: async () => ({
+                data: makeRenderSchedule({
+                  id: "sched-passive-legacy",
+                  deployment_integration_id: null,
+                  name: "Passive Fallback",
+                }),
+                error: null,
+              }),
+            }),
+            order: async () => ({ data: [], error: null }),
+          }),
+          update: () => ({ eq: async () => ({ error: null }) }),
+        };
+      }
+      if (table === "deployment_integrations") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: INT_ID,
+                  project_id: PROJECT_ID,
+                  provider: "render",
+                  provider_project_id: "srv-core123",
+                  display_label: "Render Backend",
+                  is_active: true,
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "service_sleep_schedule_monitors") {
+        return {
+          insert: async () => ({ error: null }),
+          select: async () => ({ data: [], error: null }),
+        };
+      }
+      if (table === "service_sleep_lifecycle_events") {
+        return { insert: async () => ({ error: null }) };
+      }
+      if (table === "sleep_coordinator_settings") {
+        return {
+          select: () => ({
+            eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+          }),
+        };
+      }
+      if (table === "service_sleep_occurrences") {
+        return { select: () => ({ eq: async () => ({ data: [], error: null }) }) };
+      }
+      return {};
+    });
+
+    // Passive schedule succeeds via column-omission fallback
+    const passiveRes = await createSleepScheduleAction({
+      project_id: PROJECT_ID,
+      sleep_mode: "passive",
+      name: "Passive Nightly",
+      mode: "automatic",
+      recurrence: "daily",
+      timezone: "UTC",
+      duration_minutes: 240,
+      warmup_grace_seconds: 180,
+      monitor_ids: [MON_API],
+    });
+    expect(passiveRes.ok).toBe(true);
+    expect(insertCalls).toHaveLength(2);
+    expect("sleep_mode" in insertCalls[0]!).toBe(true);
+    expect("sleep_mode" in insertCalls[1]!).toBe(false);
+
+    // Render API schedule reports Migration 0007 guidance clearly when schema cache lacks sleep_mode
+    process.env.RENDER_API_KEY = "rnd_live_key";
+    const renderRes = await createSleepScheduleAction({
+      project_id: PROJECT_ID,
+      sleep_mode: "render_api",
+      deployment_integration_id: INT_ID,
+      name: "Render Blocked Pre-0007",
+      mode: "automatic",
+      recurrence: "daily",
+      timezone: "UTC",
+      duration_minutes: 240,
+      warmup_grace_seconds: 180,
+      monitor_ids: [MON_API],
+    });
+    expect(renderRes.ok).toBe(false);
+    expect(renderRes.error).toMatch(/migration 0007/i);
+  });
+
+  it("verifies Migration 0007 SQL fixes (GROUP BY mw.window_start, atomic claim RPC, notification outbox, and PostgREST reload)", () => {
+    const sqlPath = path.resolve(
+      process.cwd(),
+      "supabase/migrations/202612120007_render_api_sleep_management.sql"
+    );
+    const sql = fs.readFileSync(sqlPath, "utf8");
+
+    expect(sql).toMatch(/group by[\s\S]*?mw\.monitor_id,[\s\S]*?mw\.window_start/i);
+    expect(sql).toContain("claim_sleep_provider_action(");
+    expect(sql).toContain("pg_advisory_xact_lock");
+    expect(sql).toContain("provider_action_id");
+    expect(sql).toContain("'sleep_provider_failed'");
+    expect(sql.toLowerCase()).toContain("notify pgrst, 'reload schema'");
   });
 });

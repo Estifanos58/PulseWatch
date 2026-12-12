@@ -9,10 +9,12 @@ import {
 import { requireOwnerAction } from "@/server/auth/owner";
 import { createSupabaseServiceClient } from "@/server/db/supabase-server";
 import { getRenderApiKey } from "@/server/env";
+import { dispatchDueNotifications } from "@/server/notifications/dispatcher";
 import { assignAutomaticSlots } from "@/server/scheduling/coordinator";
 import {
+  claimAndExecuteProviderActionById,
   enqueueSleepProviderAction,
-  processSingleProviderAction,
+  isMissingProviderQueueSchemaError,
   resolveRenderIntegrationForSchedule,
 } from "@/server/scheduling/provider-actions";
 import { getCurrentOrNextWindowForSchedule } from "@/server/scheduling/recurrence";
@@ -158,11 +160,19 @@ async function validateRenderScheduleSetup(params: {
       .maybeSingle(),
     admin
       .from("service_sleep_schedules")
-      .select("id, deployment_integration_id, sleep_mode, is_enabled")
+      .select("id, project_id, deployment_integration_id, sleep_mode, is_enabled")
       .eq("sleep_mode", "render_api")
       .eq("is_enabled", true),
     admin.from("service_sleep_schedule_monitors").select("schedule_id, monitor_id"),
   ]);
+
+  if (isMissingProviderQueueSchemaError(otherSchedulesRes.error)) {
+    return {
+      ok: false,
+      error:
+        "Database migration 0007 (supabase/migrations/202612120007_render_api_sleep_management.sql) must be applied and Supabase schema cache reloaded before enabling Render API mode.",
+    };
+  }
 
   if (integrationRes.error || !integrationRes.data) {
     return {
@@ -179,16 +189,42 @@ async function validateRenderScheduleSetup(params: {
     linksBySchedule.set(l.schedule_id, arr);
   }
 
-  const otherActiveRenderApiSchedules = (
-    (otherSchedulesRes.data ?? []) as Array<
-      Pick<
-        ServiceSleepScheduleRecord,
-        "id" | "deployment_integration_id" | "sleep_mode" | "is_enabled"
-      >
+  const rawOtherSchedules = (otherSchedulesRes.data ?? []) as Array<
+    Pick<
+      ServiceSleepScheduleRecord,
+      "id" | "project_id" | "deployment_integration_id" | "sleep_mode" | "is_enabled"
     >
-  ).map((s) => ({
+  >;
+
+  const providerServiceByIntegrationId = new Map<string, string>([
+    [integration.id, integration.provider_project_id],
+  ]);
+  const otherIntegrationIds = Array.from(
+    new Set(
+      rawOtherSchedules
+        .map((s) => s.deployment_integration_id)
+        .filter((id): id is string => Boolean(id) && id !== integration.id)
+    )
+  );
+  if (otherIntegrationIds.length > 0) {
+    const { data: otherIntRows } = await admin
+      .from("deployment_integrations")
+      .select("id, provider_project_id")
+      .in("id", otherIntegrationIds);
+    for (const row of (otherIntRows ?? []) as Array<
+      Pick<DeploymentIntegrationRecord, "id" | "provider_project_id">
+    >) {
+      providerServiceByIntegrationId.set(row.id, row.provider_project_id);
+    }
+  }
+
+  const otherActiveRenderApiSchedules = rawOtherSchedules.map((s) => ({
     id: s.id,
+    project_id: s.project_id,
     deployment_integration_id: s.deployment_integration_id,
+    provider_service_id: s.deployment_integration_id
+      ? (providerServiceByIntegrationId.get(s.deployment_integration_id) ?? null)
+      : null,
     monitor_ids: linksBySchedule.get(s.id) ?? [],
   }));
 
@@ -323,29 +359,55 @@ export async function createSleepScheduleAction(
       boundIntegrationId = renderValidation.integration.id;
     }
 
-    const { data: created, error: createError } = await admin
+    const insertBasePayload = {
+      deployment_integration_id: boundIntegrationId,
+      project_id: project.id,
+      name: parsed.data.name,
+      mode: parsed.data.mode,
+      recurrence: parsed.data.recurrence,
+      timezone: parsed.data.timezone,
+      duration_minutes: parsed.data.duration_minutes,
+      preferred_start_minute:
+        parsed.data.mode === "custom" ? parsed.data.preferred_start_minute : null,
+      days_of_week: parsed.data.days_of_week,
+      day_of_month: parsed.data.day_of_month,
+      one_time_start_at: parsed.data.one_time_start_at,
+      warmup_grace_seconds: parsed.data.warmup_grace_seconds,
+      is_enabled: parsed.data.is_enabled,
+    };
+
+    let { data: created, error: createError } = await admin
       .from("service_sleep_schedules")
       .insert({
-        deployment_integration_id: boundIntegrationId,
-        project_id: project.id,
+        ...insertBasePayload,
         sleep_mode: parsed.data.sleep_mode,
-        name: parsed.data.name,
-        mode: parsed.data.mode,
-        recurrence: parsed.data.recurrence,
-        timezone: parsed.data.timezone,
-        duration_minutes: parsed.data.duration_minutes,
-        preferred_start_minute:
-          parsed.data.mode === "custom" ? parsed.data.preferred_start_minute : null,
-        days_of_week: parsed.data.days_of_week,
-        day_of_month: parsed.data.day_of_month,
-        one_time_start_at: parsed.data.one_time_start_at,
-        warmup_grace_seconds: parsed.data.warmup_grace_seconds,
-        is_enabled: parsed.data.is_enabled,
       })
       .select("*")
       .single();
 
+    if (
+      createError &&
+      parsed.data.sleep_mode === "passive" &&
+      isMissingProviderQueueSchemaError(createError)
+    ) {
+      // Allow Passive schedules to keep working cleanly if migration 0007 has not been applied yet
+      const fallback = await admin
+        .from("service_sleep_schedules")
+        .insert(insertBasePayload)
+        .select("*")
+        .single();
+      created = fallback.data;
+      createError = fallback.error;
+    }
+
     if (createError || !created) {
+      if (isMissingProviderQueueSchemaError(createError)) {
+        return {
+          ok: false,
+          error:
+            "Database migration 0007 (supabase/migrations/202612120007_render_api_sleep_management.sql) must be applied and Supabase schema cache reloaded.",
+        };
+      }
       return {
         ok: false,
         error: sanitizeErrorMessage(
@@ -508,30 +570,56 @@ export async function updateSleepScheduleAction(
       boundIntegrationId = existingSchedule.deployment_integration_id;
     }
 
-    const { data: updated, error: updateErr } = await admin
+    const updateBasePayload = {
+      deployment_integration_id: boundIntegrationId,
+      project_id: project.id,
+      name: parsed.data.name,
+      mode: parsed.data.mode,
+      recurrence: parsed.data.recurrence,
+      timezone: parsed.data.timezone,
+      duration_minutes: parsed.data.duration_minutes,
+      preferred_start_minute:
+        parsed.data.mode === "custom" ? parsed.data.preferred_start_minute : null,
+      days_of_week: parsed.data.days_of_week,
+      day_of_month: parsed.data.day_of_month,
+      one_time_start_at: parsed.data.one_time_start_at,
+      warmup_grace_seconds: parsed.data.warmup_grace_seconds,
+      is_enabled: parsed.data.is_enabled,
+    };
+
+    let { data: updated, error: updateErr } = await admin
       .from("service_sleep_schedules")
       .update({
-        deployment_integration_id: boundIntegrationId,
-        project_id: project.id,
+        ...updateBasePayload,
         sleep_mode: parsed.data.sleep_mode,
-        name: parsed.data.name,
-        mode: parsed.data.mode,
-        recurrence: parsed.data.recurrence,
-        timezone: parsed.data.timezone,
-        duration_minutes: parsed.data.duration_minutes,
-        preferred_start_minute:
-          parsed.data.mode === "custom" ? parsed.data.preferred_start_minute : null,
-        days_of_week: parsed.data.days_of_week,
-        day_of_month: parsed.data.day_of_month,
-        one_time_start_at: parsed.data.one_time_start_at,
-        warmup_grace_seconds: parsed.data.warmup_grace_seconds,
-        is_enabled: parsed.data.is_enabled,
       })
       .eq("id", scheduleId)
       .select("*")
       .single();
 
+    if (
+      updateErr &&
+      parsed.data.sleep_mode === "passive" &&
+      isMissingProviderQueueSchemaError(updateErr)
+    ) {
+      const fallback = await admin
+        .from("service_sleep_schedules")
+        .update(updateBasePayload)
+        .eq("id", scheduleId)
+        .select("*")
+        .single();
+      updated = fallback.data;
+      updateErr = fallback.error;
+    }
+
     if (updateErr || !updated) {
+      if (isMissingProviderQueueSchemaError(updateErr)) {
+        return {
+          ok: false,
+          error:
+            "Database migration 0007 (supabase/migrations/202612120007_render_api_sleep_management.sql) must be applied and Supabase schema cache reloaded.",
+        };
+      }
       return {
         ok: false,
         error: sanitizeErrorMessage(
@@ -660,7 +748,14 @@ async function initiateRenderProviderResume(params: {
   nowMs: number;
   scheduleAlreadyDeleted?: boolean;
 }): Promise<{
-  outcome: "confirmed" | "awaiting_confirmation" | "retry_scheduled" | "failed" | "skipped";
+  outcome:
+    | "confirmed"
+    | "awaiting_confirmation"
+    | "retry_scheduled"
+    | "failed"
+    | "busy_queued"
+    | "claim_error"
+    | "skipped";
   error?: string;
 }> {
   const { admin, schedule, triggerSource, nowMs } = params;
@@ -696,23 +791,23 @@ async function initiateRenderProviderResume(params: {
       .eq("id", schedule.id);
   }
 
-  // Reuse an in-flight resume action if one is already pending/awaiting confirmation
-  let actionRow: ServiceSleepProviderActionRecord | null = null;
+  // Reuse an open resume action for this Render service if one is already pending/processing/awaiting_confirmation
+  let targetActionId: string | null = null;
   if (!params.scheduleAlreadyDeleted) {
     const { data: existingResume } = await admin
       .from("service_sleep_provider_actions")
-      .select("*")
-      .eq("schedule_id", schedule.id)
+      .select("id")
+      .eq("provider_service_id", integration.provider_project_id)
       .eq("action_type", "resume")
-      .in("status", ["pending", "awaiting_confirmation"])
+      .in("status", ["pending", "processing", "awaiting_confirmation"])
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
 
-    actionRow = (existingResume as ServiceSleepProviderActionRecord | null) ?? null;
+    targetActionId = (existingResume as { id?: string } | null)?.id ?? null;
   }
 
-  if (!actionRow) {
+  if (!targetActionId) {
     const enqueued = await enqueueSleepProviderAction({
       admin,
       scheduleId: params.scheduleAlreadyDeleted ? null : schedule.id,
@@ -727,15 +822,7 @@ async function initiateRenderProviderResume(params: {
       idempotencyKey: `render:resume:${schedule.current_occurrence_id ?? schedule.id}:${triggerSource}:${Math.floor(nowMs / 60_000)}`,
       nowMs,
     });
-
-    if (enqueued) {
-      const { data: fetched } = await admin
-        .from("service_sleep_provider_actions")
-        .select("*")
-        .eq("id", enqueued.id)
-        .maybeSingle();
-      actionRow = (fetched as ServiceSleepProviderActionRecord | null) ?? null;
-    }
+    targetActionId = enqueued?.id ?? null;
   }
 
   await admin.from("service_sleep_lifecycle_events").insert({
@@ -749,14 +836,18 @@ async function initiateRenderProviderResume(params: {
     details: { actor_type: "owner", trigger_source: triggerSource },
   });
 
-  if (!actionRow) {
-    return { outcome: "skipped" };
+  if (!targetActionId) {
+    return {
+      outcome: "claim_error",
+      error:
+        "Unable to enqueue Render resume action. Ensure database migration 0007 has been applied.",
+    };
   }
 
   const runId = `owner-${crypto.randomUUID()}`;
-  const res = await processSingleProviderAction({
+  const res = await claimAndExecuteProviderActionById({
     admin,
-    action: actionRow,
+    actionId: targetActionId,
     schedule: params.scheduleAlreadyDeleted
       ? null
       : { ...schedule, lifecycle_state: "resuming" },
@@ -764,8 +855,28 @@ async function initiateRenderProviderResume(params: {
     nowMs,
   });
 
+  if (res.outcome === "failed") {
+    try {
+      await dispatchDueNotifications({ runId });
+    } catch {
+      // Best-effort immediate alert dispatch; durable outbox row remains for cron
+    }
+    const { data: errRow } = await admin
+      .from("service_sleep_provider_actions")
+      .select("last_error")
+      .eq("id", targetActionId)
+      .maybeSingle();
+    return {
+      outcome: "failed",
+      error:
+        (errRow as { last_error?: string | null } | null)?.last_error ??
+        "Render resume failed; background reconciliation and email alert have been triggered.",
+    };
+  }
+
   return {
     outcome: res.outcome === "canceled" ? "skipped" : res.outcome,
+    error: res.error,
   };
 }
 
@@ -962,7 +1073,9 @@ export async function emergencyResumeSleepScheduleAction(
         summary:
           providerRes.outcome === "confirmed"
             ? `Emergency Resume triggered for "${schedule.name}": Render confirmed service is awake and checks resumed under ${schedule.warmup_grace_seconds}s warm-up grace.`
-            : `Emergency Resume triggered for "${schedule.name}": queued Render resume and polling for confirmation before restarting outage checks.`,
+            : providerRes.outcome === "failed" || providerRes.outcome === "claim_error"
+              ? `Emergency Resume triggered for "${schedule.name}", but Render API returned an error: ${providerRes.error ?? "unknown error"}`
+              : `Emergency Resume triggered for "${schedule.name}": queued Render resume and polling for confirmation before restarting outage checks.`,
         details: {
           actor_type: "owner",
           provider_outcome: providerRes.outcome,
@@ -970,6 +1083,14 @@ export async function emergencyResumeSleepScheduleAction(
       });
 
       revalidateSchedulingPaths(schedule.project_id);
+      if (providerRes.outcome === "failed" || providerRes.outcome === "claim_error") {
+        return {
+          ok: false,
+          error:
+            providerRes.error ??
+            "Render Emergency Resume failed; periodic recovery and failure alerts remain active.",
+        };
+      }
       return { ok: true, data: { providerOutcome: providerRes.outcome } };
     }
 
@@ -1140,7 +1261,7 @@ export async function deleteSleepScheduleAction(
         schedule.deployment_integration_id
       );
 
-      let queuedActionRow: ServiceSleepProviderActionRecord | null = null;
+      let queuedActionId: string | null = null;
       if (integration) {
         const enqueued = await enqueueSleepProviderAction({
           admin,
@@ -1154,16 +1275,7 @@ export async function deleteSleepScheduleAction(
           idempotencyKey: `render:resume:deleted:${schedule.id}:${Math.floor(nowMs / 1000)}`,
           nowMs,
         });
-
-        if (enqueued) {
-          const { data: fetched } = await admin
-            .from("service_sleep_provider_actions")
-            .select("*")
-            .eq("id", enqueued.id)
-            .maybeSingle();
-          queuedActionRow =
-            (fetched as ServiceSleepProviderActionRecord | null) ?? null;
-        }
+        queuedActionId = enqueued?.id ?? null;
       }
 
       const { error } = await admin
@@ -1175,18 +1287,22 @@ export async function deleteSleepScheduleAction(
         return { ok: false, error: sanitizeErrorMessage(error.message) };
       }
 
-      if (queuedActionRow) {
-        await processSingleProviderAction({
+      if (queuedActionId) {
+        const runId = `owner-delete-${crypto.randomUUID()}`;
+        const execRes = await claimAndExecuteProviderActionById({
           admin,
-          action: {
-            ...queuedActionRow,
-            schedule_id: null,
-            occurrence_id: null,
-          },
+          actionId: queuedActionId,
           schedule: null,
-          runId: `owner-delete-${crypto.randomUUID()}`,
+          runId,
           nowMs,
         });
+        if (execRes.outcome === "failed") {
+          try {
+            await dispatchDueNotifications({ runId });
+          } catch {
+            // Durable outbox row will be delivered by cron
+          }
+        }
       }
 
       await admin.from("service_sleep_lifecycle_events").insert({
@@ -1194,7 +1310,7 @@ export async function deleteSleepScheduleAction(
         occurrence_id: null,
         project_id: schedule.project_id,
         event_type: "provider_resume_requested",
-        summary: `Deleted Render API schedule "${schedule.name}" while asleep/transitioning and triggered safe Render service resume.`,
+        summary: `Deleted Render API schedule "${schedule.name}" while asleep/transitioning and queued atomic Render service resume.`,
         details: { actor_type: "owner", trigger_source: "schedule_deleted" },
       });
 
@@ -1257,6 +1373,18 @@ export async function retrySleepProviderAction(
       };
     }
 
+    if (
+      action.status === "processing" &&
+      action.lease_expires_at &&
+      Date.parse(action.lease_expires_at) > nowMs
+    ) {
+      return {
+        ok: false,
+        error:
+          "This Render provider action is currently running under an active worker lease. Wait a moment and refresh.",
+      };
+    }
+
     const resetAttemptCount = action.status === "failed" ? 0 : action.attempt_count;
     const resetStatus = action.accepted_at ? "awaiting_confirmation" : "pending";
 
@@ -1271,6 +1399,7 @@ export async function retrySleepProviderAction(
         last_error: null,
       })
       .eq("id", action.id)
+      .neq("status", "processing")
       .select("*")
       .single();
 
@@ -1278,7 +1407,8 @@ export async function retrySleepProviderAction(
       return {
         ok: false,
         error: sanitizeErrorMessage(
-          resetErr?.message ?? "Unable to reset provider action."
+          resetErr?.message ??
+            "Provider action is busy or could not be reset for retry."
         ),
       };
     }
@@ -1293,11 +1423,12 @@ export async function retrySleepProviderAction(
       schedule = (schedRow as ServiceSleepScheduleRecord | null) ?? null;
     }
 
-    const result = await processSingleProviderAction({
+    const runId = `owner-retry-${crypto.randomUUID()}`;
+    const result = await claimAndExecuteProviderActionById({
       admin,
-      action: updatedRow as ServiceSleepProviderActionRecord,
+      actionId: action.id,
       schedule,
-      runId: `owner-retry-${crypto.randomUUID()}`,
+      runId,
       nowMs,
     });
 
@@ -1309,7 +1440,27 @@ export async function retrySleepProviderAction(
 
     revalidateSchedulingPaths(action.project_id);
 
+    if (result.outcome === "claim_error") {
+      return {
+        ok: false,
+        error: result.error ?? "Unable to claim Render provider action.",
+      };
+    }
+
+    if (result.outcome === "busy_queued") {
+      return {
+        ok: false,
+        error:
+          "Another Render provider action already holds an active worker lease for this service. Refresh in a few seconds.",
+      };
+    }
+
     if (result.outcome === "failed") {
+      try {
+        await dispatchDueNotifications({ runId });
+      } catch {
+        // Durable outbox row will be delivered by cron
+      }
       return {
         ok: false,
         error:
@@ -1367,6 +1518,22 @@ export async function reconcileSleepScheduleStateAction(
       return { ok: false, error: "Linked Render integration not found." };
     }
 
+    const { data: activeProcessing } = await admin
+      .from("service_sleep_provider_actions")
+      .select("id")
+      .eq("provider_service_id", integration.provider_project_id)
+      .eq("status", "processing")
+      .gt("lease_expires_at", nowIso)
+      .limit(1);
+
+    if (Array.isArray(activeProcessing) && activeProcessing.length > 0) {
+      return {
+        ok: false,
+        error:
+          "A Render suspend/resume worker lease is currently active for this service. Refresh in a few seconds.",
+      };
+    }
+
     const client = createRenderApiClient();
     const inspect = await client.getService(integration.provider_project_id, apiKey);
     if (!inspect.ok || !inspect.service) {
@@ -1394,7 +1561,11 @@ export async function reconcileSleepScheduleStateAction(
         ? `Non-user suspender(s) reported by Render: ${blockers.join(", ")}.`
         : null;
 
-    if (schedule.lifecycle_state === "resuming" && liveState === "not_suspended") {
+    if (
+      schedule.lifecycle_state === "resuming" &&
+      liveState === "not_suspended" &&
+      blockers.length === 0
+    ) {
       // Complete resume immediately if Render already finished waking the service
       const { data: links } = await admin
         .from("service_sleep_schedule_monitors")
@@ -1460,7 +1631,7 @@ export async function reconcileSleepScheduleStateAction(
         })
         .eq("schedule_id", schedule.id)
         .eq("action_type", "resume")
-        .in("status", ["pending", "awaiting_confirmation"]);
+        .in("status", ["pending", "awaiting_confirmation", "failed"]);
     } else if (
       schedule.lifecycle_state === "suspending" &&
       liveState === "suspended" &&

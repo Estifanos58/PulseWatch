@@ -101,6 +101,7 @@ export interface NotificationOutboxRecord {
   id: string;
   incident_id: string | null;
   deployment_id?: string | null;
+  provider_action_id?: string | null;
   event_type: NotificationEventType;
   channel: "email";
   recipient: string;

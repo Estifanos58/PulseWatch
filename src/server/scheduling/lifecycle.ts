@@ -6,6 +6,7 @@ import {
 } from "@/lib/constants/monitoring";
 import {
   enqueueSleepProviderAction,
+  isMissingProviderQueueSchemaError,
   processDueProviderActions,
   resolveRenderIntegrationForSchedule,
 } from "@/server/scheduling/provider-actions";
@@ -265,10 +266,14 @@ export function planLifecycleStep(params: {
     }
   }
 
-  // Count schedules currently sleeping or actively suspending
+  // Count schedules currently sleeping, suspending, or resuming (resuming still holds a slot until confirmed awake)
   let activeSleepingCount = 0;
   for (const state of nextStates.values()) {
-    if (state === "sleeping" || state === "suspending") {
+    if (
+      state === "sleeping" ||
+      state === "suspending" ||
+      state === "resuming"
+    ) {
       activeSleepingCount += 1;
     }
   }
@@ -456,67 +461,75 @@ async function reconcileOrphanedProviderTransitions(params: {
   );
   if (transitioning.length === 0) return 0;
 
-  const { data: openActionsData, error: openErr } = await admin
-    .from("service_sleep_provider_actions")
-    .select("schedule_id, status")
-    .in(
-      "schedule_id",
-      transitioning.map((s) => s.id)
-    )
-    .in("status", ["pending", "processing", "awaiting_confirmation"]);
+  try {
+    const actionsTable = admin.from("service_sleep_provider_actions");
+    if (!actionsTable || typeof actionsTable.select !== "function") {
+      return 0;
+    }
 
-  if (openErr) return 0;
+    const { data: recentActionsData, error: openErr } = await actionsTable
+      .select("schedule_id, action_type, status, created_at")
+      .in(
+        "schedule_id",
+        transitioning.map((s) => s.id)
+      )
+      .order("created_at", { ascending: false });
 
-  const schedulesWithOpenAction = new Set(
-    ((openActionsData ?? []) as Array<Pick<ServiceSleepProviderActionRecord, "schedule_id">>)
-      .map((a) => a.schedule_id)
-      .filter((id): id is string => Boolean(id))
-  );
-
-  let enqueued = 0;
-  for (const s of transitioning) {
-    if (schedulesWithOpenAction.has(s.id)) continue;
-
-    // Never enqueue a fresh automatic suspend if retrying after an explicit failure
-    if (s.lifecycle_state === "suspending" && s.last_provider_error) continue;
-    if (s.lifecycle_state === "resuming") {
-      const integration = await resolveRenderIntegrationForSchedule(
-        admin,
-        s.deployment_integration_id
-      );
-      if (!integration) continue;
-
-      const queued = await enqueueSleepProviderAction({
-        admin,
-        scheduleId: s.id,
-        occurrenceId: s.current_occurrence_id,
-        deploymentIntegrationId: integration.id,
-        projectId: s.project_id,
-        providerServiceId: integration.provider_project_id,
-        actionType: "resume",
-        triggerSource: "reconciliation",
-        idempotencyKey: `render:reconcile_resume:${s.id}:${s.current_occurrence_id ?? Math.floor(nowMs / 60_000)}`,
-        nowMs,
-      });
-      if (queued) {
-        enqueued += 1;
-        await admin.from("service_sleep_lifecycle_events").insert({
-          schedule_id: s.id,
-          occurrence_id: s.current_occurrence_id,
-          project_id: s.project_id,
-          event_type: "provider_state_reconciled",
-          summary: `Reconciled interrupted resuming state for "${s.name}" by queueing Render resume verification.`,
-          details: { actor_type: "scheduler", run_id: runId },
+    if (openErr) {
+      if (!isMissingProviderQueueSchemaError(openErr)) {
+        logStructured("warn", "reconcile_orphaned_actions_query_failed", {
+          runId,
+          error: openErr.message,
         });
       }
-    } else if (s.lifecycle_state === "suspending") {
-      // Stale suspending without an active queue action -> recover safely via resume/reset
-      const integration = await resolveRenderIntegrationForSchedule(
-        admin,
-        s.deployment_integration_id
-      );
-      if (integration) {
-        await enqueueSleepProviderAction({
+      return 0;
+    }
+
+    const recentActions = (recentActionsData ?? []) as Array<
+      Pick<
+        ServiceSleepProviderActionRecord,
+        "schedule_id" | "action_type" | "status" | "created_at"
+      >
+    >;
+
+    const schedulesWithOpenAction = new Set<string>();
+    const schedulesWithLatestFailedResume = new Set<string>();
+    const seenLatestBySchedule = new Set<string>();
+
+    for (const act of recentActions) {
+      if (!act.schedule_id) continue;
+      if (
+        act.status === "pending" ||
+        act.status === "processing" ||
+        act.status === "awaiting_confirmation"
+      ) {
+        schedulesWithOpenAction.add(act.schedule_id);
+      }
+      if (!seenLatestBySchedule.has(act.schedule_id) && act.status !== "canceled") {
+        seenLatestBySchedule.add(act.schedule_id);
+        if (act.action_type === "resume" && act.status === "failed") {
+          schedulesWithLatestFailedResume.add(act.schedule_id);
+        }
+      }
+    }
+
+    let enqueued = 0;
+    for (const s of transitioning) {
+      if (schedulesWithOpenAction.has(s.id)) continue;
+
+      // Never enqueue a fresh automatic suspend if retrying after an explicit failure
+      if (s.lifecycle_state === "suspending" && s.last_provider_error) continue;
+      if (s.lifecycle_state === "resuming") {
+        // Cooldown-gated failed resumes are re-queued by reconcileFailedResumeActions
+        if (schedulesWithLatestFailedResume.has(s.id)) continue;
+
+        const integration = await resolveRenderIntegrationForSchedule(
+          admin,
+          s.deployment_integration_id
+        );
+        if (!integration) continue;
+
+        const queued = await enqueueSleepProviderAction({
           admin,
           scheduleId: s.id,
           occurrenceId: s.current_occurrence_id,
@@ -525,22 +538,173 @@ async function reconcileOrphanedProviderTransitions(params: {
           providerServiceId: integration.provider_project_id,
           actionType: "resume",
           triggerSource: "reconciliation",
-          idempotencyKey: `render:reconcile_abort_suspend:${s.id}:${Math.floor(nowMs / 60_000)}`,
+          idempotencyKey: `render:reconcile_resume:${s.id}:${s.current_occurrence_id ?? Math.floor(nowMs / 60_000)}`,
           nowMs,
         });
-        await admin
-          .from("service_sleep_schedules")
-          .update({
-            lifecycle_state: "resuming",
-            last_provider_sync_at: nowIso,
-          })
-          .eq("id", s.id);
-        enqueued += 1;
+        if (queued) {
+          enqueued += 1;
+          await admin.from("service_sleep_lifecycle_events").insert({
+            schedule_id: s.id,
+            occurrence_id: s.current_occurrence_id,
+            project_id: s.project_id,
+            event_type: "provider_state_reconciled",
+            summary: `Reconciled interrupted resuming state for "${s.name}" by queueing Render resume verification.`,
+            details: { actor_type: "scheduler", run_id: runId },
+          });
+        }
+      } else if (s.lifecycle_state === "suspending") {
+        // Stale suspending without an active queue action -> recover safely via resume/reset
+        const integration = await resolveRenderIntegrationForSchedule(
+          admin,
+          s.deployment_integration_id
+        );
+        if (integration) {
+          await enqueueSleepProviderAction({
+            admin,
+            scheduleId: s.id,
+            occurrenceId: s.current_occurrence_id,
+            deploymentIntegrationId: integration.id,
+            projectId: s.project_id,
+            providerServiceId: integration.provider_project_id,
+            actionType: "resume",
+            triggerSource: "reconciliation",
+            idempotencyKey: `render:reconcile_abort_suspend:${s.id}:${Math.floor(nowMs / 60_000)}`,
+            nowMs,
+          });
+          await admin
+            .from("service_sleep_schedules")
+            .update({
+              lifecycle_state: "resuming",
+              last_provider_sync_at: nowIso,
+            })
+            .eq("id", s.id);
+          enqueued += 1;
+        }
       }
     }
-  }
 
-  return enqueued;
+    return enqueued;
+  } catch (err) {
+    logStructured("warn", "reconcile_orphaned_transitions_error", {
+      runId,
+      error: sanitizeErrorMessage(err),
+    });
+    return 0;
+  }
+}
+
+/**
+ * Periodically re-attempts reconciliation for services whose latest resume
+ * action failed permanently (retry ceiling exhausted) — including schedules
+ * that were deleted (`schedule_id IS NULL`) — so a service is never silently
+ * left suspended forever. Rate-limited by PROVIDER_FAILED_RESUME_RECONCILE_MINUTES.
+ */
+async function reconcileFailedResumeActions(params: {
+  admin: SupabaseClient;
+  scheduleById: Map<string, ServiceSleepScheduleRecord>;
+  runId: string;
+  nowMs: number;
+}): Promise<number> {
+  const { admin, scheduleById, runId, nowMs } = params;
+  const cooldownMinutes = SLEEP_DEFAULTS.PROVIDER_FAILED_RESUME_RECONCILE_MINUTES;
+  const cooldownMs = cooldownMinutes * 60_000;
+  const bucket = Math.floor(nowMs / cooldownMs);
+
+  try {
+    const actionsTable = admin.from("service_sleep_provider_actions");
+    if (!actionsTable || typeof actionsTable.select !== "function") {
+      return 0;
+    }
+
+    const { data, error } = await actionsTable
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(200);
+
+    if (error) {
+      if (!isMissingProviderQueueSchemaError(error)) {
+        logStructured("warn", "reconcile_failed_resumes_query_failed", {
+          runId,
+          error: error.message,
+        });
+      }
+      return 0;
+    }
+
+    const rows = (data ?? []) as ServiceSleepProviderActionRecord[];
+    if (rows.length === 0) return 0;
+
+    const latestNonCanceledByService = new Map<
+      string,
+      ServiceSleepProviderActionRecord
+    >();
+    for (const row of rows) {
+      if (row.status === "canceled") continue;
+      if (!latestNonCanceledByService.has(row.provider_service_id)) {
+        latestNonCanceledByService.set(row.provider_service_id, row);
+      }
+    }
+
+    let queuedCount = 0;
+    for (const latest of latestNonCanceledByService.values()) {
+      if (latest.action_type !== "resume" || latest.status !== "failed") {
+        continue;
+      }
+
+      const schedule = latest.schedule_id
+        ? (scheduleById.get(latest.schedule_id) ?? null)
+        : null;
+      if (
+        schedule &&
+        (schedule.lifecycle_state === "active" ||
+          schedule.lifecycle_state === "warming_up")
+      ) {
+        continue;
+      }
+
+      const lastAttemptMs = Date.parse(latest.updated_at || latest.created_at);
+      if (!Number.isNaN(lastAttemptMs) && nowMs - lastAttemptMs < cooldownMs) {
+        continue;
+      }
+
+      const queued = await enqueueSleepProviderAction({
+        admin,
+        scheduleId: latest.schedule_id,
+        occurrenceId: latest.occurrence_id,
+        deploymentIntegrationId: latest.deployment_integration_id,
+        projectId: latest.project_id,
+        providerServiceId: latest.provider_service_id,
+        actionType: "resume",
+        triggerSource: "reconciliation",
+        idempotencyKey: `render:failed_resume_reconcile:${latest.provider_service_id}:${bucket}`,
+        nowMs,
+      });
+
+      if (queued) {
+        queuedCount += 1;
+        await admin.from("service_sleep_lifecycle_events").insert({
+          schedule_id: latest.schedule_id,
+          occurrence_id: latest.occurrence_id,
+          project_id: latest.project_id,
+          event_type: "provider_state_reconciled",
+          summary: `Scheduled periodic Render resume reconciliation for ${schedule ? `"${schedule.name}"` : "removed schedule"} after earlier resume failure.`,
+          details: {
+            actor_type: "scheduler",
+            run_id: runId,
+            previous_action_id: latest.id,
+          },
+        });
+      }
+    }
+
+    return queuedCount;
+  } catch (err) {
+    logStructured("warn", "reconcile_failed_resumes_error", {
+      runId,
+      error: sanitizeErrorMessage(err),
+    });
+    return 0;
+  }
 }
 
 /**
@@ -1011,11 +1175,17 @@ export async function processServiceSleepLifecycle(params: {
       }
     }
 
-    // Reconcile any interrupted provider transitions and process due provider actions
-    // (including freshly enqueued suspends/resumes, even if `schedules` became empty after deletion!)
+    // Reconcile interrupted transitions & cooldown-gated failed resumes, then process due actions
     await reconcileOrphanedProviderTransitions({
       admin,
       schedules,
+      runId,
+      nowMs,
+    });
+
+    await reconcileFailedResumeActions({
+      admin,
+      scheduleById,
       runId,
       nowMs,
     });

@@ -72,10 +72,23 @@ const NON_RENDER_TARGET_SUFFIXES = [
   ".vercel.app",
   ".vercel.com",
   ".netlify.app",
+  ".netlify.com",
   ".pages.dev",
+  ".workers.dev",
   ".github.io",
+  ".gitlab.io",
   ".fly.dev",
   ".up.railway.app",
+  ".railway.app",
+  ".herokuapp.com",
+  ".azurewebsites.net",
+  ".appspot.com",
+  ".cloudfront.net",
+  ".amplifyapp.com",
+  ".replit.app",
+  ".glitch.me",
+  ".deno.dev",
+  ".koyeb.app",
 ];
 
 function isMonitorRenderApiCompatible(monitor: {
@@ -130,6 +143,7 @@ interface ScheduleFormDialogProps {
   monitorsByProject: SchedulingOverviewData["monitorsByProject"];
   renderIntegrations: SchedulingOverviewData["renderIntegrations"];
   renderApiKeyConfigured: boolean;
+  providerMigrationRequired?: boolean;
   coordinatorSettings: SleepCoordinatorSettingsRecord;
   trigger?: React.ReactNode;
 }
@@ -140,6 +154,7 @@ export function ScheduleFormDialog({
   monitorsByProject,
   renderIntegrations,
   renderApiKeyConfigured,
+  providerMigrationRequired = false,
   coordinatorSettings,
   trigger,
 }: ScheduleFormDialogProps) {
@@ -366,6 +381,12 @@ export function ScheduleFormDialog({
     }
 
     if (sleepMode === "render_api") {
+      if (providerMigrationRequired) {
+        setErrorMessage(
+          "Apply Supabase migration 0007 (202612120007_render_api_sleep_management.sql) and reload schema cache before creating a Render API schedule, or choose Passive mode."
+        );
+        return;
+      }
       if (!renderApiKeyConfigured) {
         setErrorMessage(
           "Configure RENDER_API_KEY in server environment variables or select Passive sleep mode."
@@ -607,6 +628,24 @@ export function ScheduleFormDialog({
             {/* Render Service Selector when Render API Mode is enabled */}
             {sleepMode === "render_api" ? (
               <div className="rounded-lg border border-border bg-muted/25 p-3.5 space-y-2.5">
+                {providerMigrationRequired ? (
+                  <div className="flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300">
+                    <AlertTriangle
+                      className="h-4 w-4 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <p className="leading-relaxed">
+                      Migration{" "}
+                      <code className="font-mono">
+                        202612120007_render_api_sleep_management.sql
+                      </code>{" "}
+                      must be applied in Supabase SQL Editor (and schema cache
+                      reloaded) before Render API mode can be saved. Passive
+                      schedules can still be created immediately.
+                    </p>
+                  </div>
+                ) : null}
+
                 {!renderApiKeyConfigured ? (
                   <div className="flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300">
                     <AlertTriangle
@@ -1043,7 +1082,8 @@ export function ScheduleFormDialog({
                   isPending ||
                   projectMonitors.length === 0 ||
                   (sleepMode === "render_api" &&
-                    (!renderApiKeyConfigured ||
+                    (providerMigrationRequired ||
+                      !renderApiKeyConfigured ||
                       projectRenderIntegrations.length === 0))
                 }
               >

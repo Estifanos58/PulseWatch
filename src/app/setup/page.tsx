@@ -505,7 +505,12 @@ export default async function SetupPage() {
 
               <p className="text-xs text-muted-foreground leading-relaxed">
                 Apply all seven PostgreSQL migrations in order inside your
-                Supabase SQL Editor or CLI:
+                Supabase SQL Editor or CLI (migration 0007 refreshes PostgREST
+                via{" "}
+                <code className="font-mono text-foreground">
+                  notify pgrst, &apos;reload schema&apos;
+                </code>
+                ):
               </p>
 
               <div className="divide-y divide-border rounded-lg border border-border bg-background/70">

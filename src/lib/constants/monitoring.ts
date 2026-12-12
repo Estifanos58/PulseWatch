@@ -37,6 +37,7 @@ export const NOTIFICATION_EVENT_TYPES = [
   "deployment_failed",
   "deployment_succeeded",
   "deployment_canceled",
+  "sleep_provider_failed",
 ] as const;
 
 export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
@@ -206,6 +207,7 @@ export const SLEEP_DEFAULTS = {
   PROVIDER_ACTION_LEASE_TTL_SECONDS: 45,
   PROVIDER_CONFIRM_POLL_SECONDS: 20,
   PROVIDER_STUCK_TRANSITION_MINUTES: 15,
+  PROVIDER_FAILED_RESUME_RECONCILE_MINUTES: 15,
 } as const;
 
 export const MONITORING_DEFAULTS = {

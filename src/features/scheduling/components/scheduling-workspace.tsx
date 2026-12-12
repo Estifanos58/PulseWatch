@@ -204,6 +204,9 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
   const hasRenderApiSchedules = schedules.some(
     (s) => s.sleep_mode === "render_api"
   );
+  const failedProviderActionsList = providerActions.filter(
+    (a) => a.status === "failed"
+  );
 
   const timelineDays = React.useMemo(() => {
     const startMs = referenceNowMs;
@@ -313,6 +316,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
               monitorsByProject={monitorsByProject}
               renderIntegrations={renderIntegrations}
               renderApiKeyConfigured={renderApiKeyConfigured}
+              providerMigrationRequired={providerMigrationRequired}
               coordinatorSettings={coordinatorSettings}
               trigger={
                 <Button type="button" size="sm" disabled={migrationRequired}>
@@ -336,7 +340,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             <p className="font-semibold">
               {migrationRequired
                 ? "Database sleep scheduling migrations are pending"
-                : "Render API sleep queue migration (0007) is pending"}
+                : "Render API sleep queue migration (0007) or schema cache reload is pending"}
             </p>
             <p className="leading-relaxed">
               Apply{" "}
@@ -355,7 +359,12 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
               <code className="font-mono text-foreground">
                 supabase/migrations/202612120007_render_api_sleep_management.sql
               </code>{" "}
-              in your Supabase SQL Editor, then refresh. See{" "}
+              in your Supabase SQL Editor (the script ends with{" "}
+              <code className="font-mono text-foreground">
+                notify pgrst, &apos;reload schema&apos;
+              </code>{" "}
+              to refresh the API cache), then refresh. Passive sleep schedules
+              remain available. See{" "}
               <Link href="/setup" className="underline font-medium">
                 /setup
               </Link>{" "}
@@ -363,6 +372,79 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             </p>
           </div>
         </div>
+      ) : null}
+
+      {/* Prominent Alert for Failed Render Provider Actions (including deleted schedules) */}
+      {failedProviderActionsList.length > 0 ? (
+        <section
+          role="alert"
+          aria-labelledby="failed-provider-actions-heading"
+          className="rounded-xl border border-rose-500/40 bg-rose-500/8 overflow-hidden"
+        >
+          <div className="border-b border-rose-500/25 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <h2
+              id="failed-provider-actions-heading"
+              className="font-display text-xs font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-2"
+            >
+              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                Failed Render Provider Actions ({failedProviderActionsList.length})
+              </span>
+            </h2>
+            <span className="text-[11px] text-rose-700/80 dark:text-rose-300/80">
+              Failed resumes trigger owner email alerts and automatic 15-minute
+              reconciliation
+            </span>
+          </div>
+          <div className="divide-y divide-rose-500/20 px-5">
+            {failedProviderActionsList.slice(0, 6).map((act) => {
+              const isRetrying = busyActionId === act.id;
+              return (
+                <div
+                  key={act.id}
+                  className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-semibold text-foreground">
+                      <span className="font-mono uppercase text-rose-600 dark:text-rose-400 mr-2">
+                        {act.action_type}
+                      </span>
+                      {act.schedule_name} ({act.project_name}
+                      {act.integration_label
+                        ? ` · ${act.integration_label}`
+                        : ""}
+                      )
+                    </p>
+                    <p className="text-rose-700 dark:text-rose-300 break-words">
+                      {act.last_error ?? "Render API action failed."}
+                      {act.last_http_status
+                        ? ` (HTTP ${act.last_http_status})`
+                        : ""}
+                      {act.last_suspenders?.length
+                        ? ` · Suspenders: ${act.last_suspenders.join(", ")}`
+                        : ""}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isRetrying}
+                    onClick={() => handleRetryAction(act.id)}
+                    className="shrink-0"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {act.action_type === "resume"
+                        ? "Retry Resume Now"
+                        : "Retry Action"}
+                    </span>
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       ) : null}
 
       {/* Important Operational & Dual-Mode Explanation */}
@@ -560,6 +642,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                   monitorsByProject={monitorsByProject}
                   renderIntegrations={renderIntegrations}
                   renderApiKeyConfigured={renderApiKeyConfigured}
+                  providerMigrationRequired={providerMigrationRequired}
                   coordinatorSettings={coordinatorSettings}
                 />
               )}
@@ -746,6 +829,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                           monitorsByProject={monitorsByProject}
                           renderIntegrations={renderIntegrations}
                           renderApiKeyConfigured={renderApiKeyConfigured}
+                          providerMigrationRequired={providerMigrationRequired}
                           coordinatorSettings={coordinatorSettings}
                           trigger={
                             <Button

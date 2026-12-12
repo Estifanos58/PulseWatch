@@ -5,6 +5,7 @@ import {
   computeRetryBackoffMs,
   renderIncidentOpenedEmail,
   renderIncidentResolvedEmail,
+  renderSleepProviderFailureEmail,
 } from "@/server/notifications/outbox";
 import {
   sanitizeErrorMessage,
@@ -124,5 +125,30 @@ describe("Analytics, Notifications & Sanitization", () => {
     expect(timingSafeCompare("secret-token-value", "secret-token-value")).toBe(true);
     expect(timingSafeCompare("secret-token-value", "wrong-token-value!")).toBe(false);
     expect(timingSafeCompare("secret-token-value", "short")).toBe(false);
+  });
+
+  it("renders Render provider failure alerts cleanly with suspenders, HTTP code, and scheduling link", () => {
+    const email = renderSleepProviderFailureEmail({
+      providerActionId: "act-123",
+      projectId: "proj-123",
+      projectName: "Core Stack",
+      scheduleName: "Nightly Backend Sleep",
+      integrationLabel: "Core API Render",
+      actionType: "resume",
+      triggerSource: "cron_end",
+      httpStatus: 503,
+      lastProviderState: "suspended",
+      suspenders: ["billing"],
+      errorMessage: "Render service resume is blocked by non-user suspender(s): billing.",
+      failedAt: "2026-12-12T07:00:00.000Z",
+      appBaseUrl: "https://pulsewatch.example.com",
+    });
+
+    expect(email.subject).toContain("ACTION REQUIRED");
+    expect(email.subject).toContain("Nightly Backend Sleep");
+    expect(email.text).toContain("HTTP Status: 503");
+    expect(email.text).toContain("billing");
+    expect(email.text).toContain("https://pulsewatch.example.com/scheduling");
+    expect(email.html).toContain("Nightly Backend Sleep");
   });
 });

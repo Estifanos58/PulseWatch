@@ -213,7 +213,61 @@ create policy "owner_read_service_sleep_provider_actions" on public.service_slee
   for select to authenticated
   using (public.is_pulsewatch_owner());
 
--- 4. Atomic FOR UPDATE SKIP LOCKED Queue Claim RPC (Lease-Safe)
+-- 3B. Extend notification_outbox to deliver durable owner alerts if Render
+--     resume/suspend permanently fails or is blocked
+alter table public.notification_outbox
+  add column if not exists provider_action_id uuid references public.service_sleep_provider_actions(id) on delete cascade;
+
+do $do$
+declare
+  v_constraint_name text;
+begin
+  for v_constraint_name in
+    select c.conname
+    from pg_constraint c
+    join pg_class t on t.oid = c.conrelid
+    join pg_namespace n on n.oid = t.relnamespace
+    where n.nspname = 'public'
+      and t.relname = 'notification_outbox'
+      and c.contype = 'c'
+      and pg_get_constraintdef(c.oid) ilike '%event_type%'
+  loop
+    execute format('alter table public.notification_outbox drop constraint %I', v_constraint_name);
+  end loop;
+end;
+$do$;
+
+alter table public.notification_outbox
+  add constraint chk_notification_outbox_event_type
+  check (
+    event_type in (
+      'incident_opened',
+      'incident_resolved',
+      'deployment_failed',
+      'deployment_succeeded',
+      'deployment_canceled',
+      'sleep_provider_failed'
+    )
+  );
+
+alter table public.notification_outbox
+  drop constraint if exists chk_notification_outbox_subject_ref;
+
+alter table public.notification_outbox
+  add constraint chk_notification_outbox_subject_ref
+  check (
+    incident_id is not null
+    or deployment_id is not null
+    or provider_action_id is not null
+  );
+
+create index if not exists idx_notification_outbox_provider_action
+  on public.notification_outbox (provider_action_id, created_at desc)
+  where provider_action_id is not null;
+
+-- 4. Atomic Lease-Safe Queue Claim RPCs (Per-Service Serialized Execution)
+--    Guarantees at most ONE active processing lease per provider_service_id across
+--    cron workers and immediate owner actions (Emergency Resume, pause, disable, delete).
 create or replace function public.claim_due_sleep_provider_actions(
   p_lease_owner text,
   p_lease_ttl_seconds integer default 45,
@@ -225,10 +279,16 @@ language plpgsql
 security definer
 set search_path = public
 as $fn$
+declare
+  v_limit integer := greatest(1, least(coalesce(p_limit, 10), 25));
+  v_ttl integer := greatest(15, least(coalesce(p_lease_ttl_seconds, 45), 180));
+  v_claimed integer := 0;
+  v_svc record;
+  v_candidate_id uuid;
+  v_updated public.service_sleep_provider_actions%rowtype;
 begin
-  return query
-  with due as (
-    select a.id
+  for v_svc in
+    select distinct a.provider_service_id
     from public.service_sleep_provider_actions a
     where (
       a.status in ('pending', 'awaiting_confirmation')
@@ -239,30 +299,136 @@ begin
       and a.lease_expires_at is not null
       and a.lease_expires_at <= p_now
     )
+    order by a.provider_service_id asc
+  loop
+    exit when v_claimed >= v_limit;
+
+    perform pg_advisory_xact_lock(hashtext('sleep_provider:' || v_svc.provider_service_id));
+
+    -- Skip this Render service if another row currently holds an active lease
+    if exists (
+      select 1
+      from public.service_sleep_provider_actions active
+      where active.provider_service_id = v_svc.provider_service_id
+        and active.status = 'processing'
+        and active.lease_expires_at is not null
+        and active.lease_expires_at > p_now
+    ) then
+      continue;
+    end if;
+
+    select a.id
+    into v_candidate_id
+    from public.service_sleep_provider_actions a
+    where a.provider_service_id = v_svc.provider_service_id
+      and (
+        (
+          a.status in ('pending', 'awaiting_confirmation')
+          and a.next_attempt_at <= p_now
+          and (a.lease_expires_at is null or a.lease_expires_at <= p_now)
+        ) or (
+          a.status = 'processing'
+          and a.lease_expires_at is not null
+          and a.lease_expires_at <= p_now
+        )
+      )
     order by
       case when a.action_type = 'resume' then 0 else 1 end asc,
       a.next_attempt_at asc,
       a.created_at asc
-    limit greatest(1, least(p_limit, 25))
-    for update skip locked
-  )
-  update public.service_sleep_provider_actions a
-  set
-    status = 'processing',
-    lease_owner = p_lease_owner,
-    lease_expires_at = p_now + make_interval(secs => greatest(15, least(p_lease_ttl_seconds, 180))),
-    updated_at = p_now
-  from due
-  where a.id = due.id
-  returning a.*;
+    limit 1
+    for update of a skip locked;
+
+    if v_candidate_id is not null then
+      update public.service_sleep_provider_actions a
+      set
+        status = 'processing',
+        lease_owner = p_lease_owner,
+        lease_expires_at = p_now + make_interval(secs => v_ttl),
+        updated_at = p_now
+      where a.id = v_candidate_id
+      returning a.* into v_updated;
+
+      v_claimed := v_claimed + 1;
+      return next v_updated;
+    end if;
+  end loop;
+  return;
 end;
 $fn$;
 
 revoke all on function public.claim_due_sleep_provider_actions(text, integer, integer, timestamptz) from public, anon, authenticated;
 grant execute on function public.claim_due_sleep_provider_actions(text, integer, integer, timestamptz) to service_role;
 
+create or replace function public.claim_sleep_provider_action(
+  p_action_id uuid,
+  p_lease_owner text,
+  p_lease_ttl_seconds integer default 45,
+  p_now timestamptz default now()
+)
+returns setof public.service_sleep_provider_actions
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare
+  v_ttl integer := greatest(15, least(coalesce(p_lease_ttl_seconds, 45), 180));
+  v_service_id text;
+  v_updated public.service_sleep_provider_actions%rowtype;
+begin
+  select a.provider_service_id
+  into v_service_id
+  from public.service_sleep_provider_actions a
+  where a.id = p_action_id;
+
+  if v_service_id is null then
+    return;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('sleep_provider:' || v_service_id));
+
+  if exists (
+    select 1
+    from public.service_sleep_provider_actions active
+    where active.provider_service_id = v_service_id
+      and active.id <> p_action_id
+      and active.status = 'processing'
+      and active.lease_expires_at is not null
+      and active.lease_expires_at > p_now
+  ) then
+    return;
+  end if;
+
+  update public.service_sleep_provider_actions a
+  set
+    status = 'processing',
+    lease_owner = p_lease_owner,
+    lease_expires_at = p_now + make_interval(secs => v_ttl),
+    updated_at = p_now
+  where a.id = p_action_id
+    and (
+      (
+        a.status in ('pending', 'awaiting_confirmation')
+        and (a.lease_expires_at is null or a.lease_expires_at <= p_now)
+      ) or (
+        a.status = 'processing'
+        and (a.lease_expires_at is null or a.lease_expires_at <= p_now)
+      )
+    )
+  returning a.* into v_updated;
+
+  if v_updated.id is not null then
+    return next v_updated;
+  end if;
+  return;
+end;
+$fn$;
+
+revoke all on function public.claim_sleep_provider_action(uuid, text, integer, timestamptz) from public, anon, authenticated;
+grant execute on function public.claim_sleep_provider_action(uuid, text, integer, timestamptz) to service_role;
+
 -- 5. Update get_monitor_window_analytics so 'resuming' windows with checks paused
---    remain cleanly excluded from coverage denominators
+--    remain cleanly excluded from coverage denominators (includes mw.window_start in GROUP BY)
 drop function if exists public.get_monitor_window_analytics(uuid[], timestamptz);
 
 create function public.get_monitor_window_analytics(
@@ -384,6 +550,7 @@ as $fn$
     group by
       mw.monitor_id,
       mw.window_key,
+      mw.window_start,
       mw.interval_seconds,
       mw.effective_elapsed_seconds,
       sd.planned_sleep_seconds
@@ -424,3 +591,6 @@ $fn$;
 
 revoke all on function public.get_monitor_window_analytics(uuid[], timestamptz) from public, anon, authenticated;
 grant execute on function public.get_monitor_window_analytics(uuid[], timestamptz) to service_role;
+
+-- 6. Force PostgREST schema cache reload so new columns/tables/RPCs are immediately visible
+notify pgrst, 'reload schema';
