@@ -69,7 +69,11 @@ export function getEffectiveMonitorStatus(
     };
   }
 
-  if (sleepState === "sleeping") {
+  if (
+    sleepState === "sleeping" ||
+    sleepState === "suspending" ||
+    sleepState === "resuming"
+  ) {
     return {
       effectiveStatus: "unknown",
       isStale: false,

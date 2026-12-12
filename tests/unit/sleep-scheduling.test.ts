@@ -20,6 +20,12 @@ import {
   type SchedulableSleepFields,
 } from "@/server/scheduling/recurrence";
 import {
+  createRenderApiClient,
+  parseRenderRateLimitHeaders,
+  validateRenderApiScheduleTargets,
+} from "@/server/scheduling/render-api";
+import { computeProviderRetryDelayMs } from "@/server/scheduling/provider-actions";
+import {
   getZonedDateParts,
   zonedWallTimeToUtcMs,
 } from "@/server/scheduling/timezone";
@@ -483,5 +489,303 @@ describe("Scheduled Service Sleep — Lifecycle, State Machine, Aggregation & An
     expect(metrics.coveragePercent).toBe(100);
     expect(metrics.availabilityPercent).toBe(100);
     expect(metrics.dataCompleteness).toBe("complete");
+  });
+});
+
+describe("Render API Sleep Mode — Validation, API Client & Suspending/Resuming State Machine", () => {
+  it("requires deployment_integration_id only when sleep_mode is render_api and preserves passive default", () => {
+    const passive = serviceSleepScheduleInputSchema.safeParse({
+      project_id: "22222222-2222-4222-8222-222222222222",
+      name: "Default Passive",
+      mode: "automatic",
+      recurrence: "daily",
+      timezone: "UTC",
+      duration_minutes: 240,
+      monitor_ids: ["33333333-3333-4333-8333-333333333333"],
+    });
+    expect(passive.success).toBe(true);
+    if (passive.success) {
+      expect(passive.data.sleep_mode).toBe("passive");
+    }
+
+    const renderMissingInt = serviceSleepScheduleInputSchema.safeParse({
+      project_id: "22222222-2222-4222-8222-222222222222",
+      sleep_mode: "render_api",
+      deployment_integration_id: null,
+      name: "Render Without Integration",
+      mode: "automatic",
+      recurrence: "daily",
+      timezone: "UTC",
+      duration_minutes: 240,
+      monitor_ids: ["33333333-3333-4333-8333-333333333333"],
+    });
+    expect(renderMissingInt.success).toBe(false);
+
+    const renderValid = serviceSleepScheduleInputSchema.safeParse({
+      project_id: "22222222-2222-4222-8222-222222222222",
+      sleep_mode: "render_api",
+      deployment_integration_id: "11111111-1111-4111-8111-111111111111",
+      name: "Render API Sleep",
+      mode: "automatic",
+      recurrence: "daily",
+      timezone: "UTC",
+      duration_minutes: 240,
+      monitor_ids: ["33333333-3333-4333-8333-333333333333"],
+    });
+    expect(renderValid.success).toBe(true);
+  });
+
+  it("blocks non-Render integrations, non-Render domains, unrelated frontends, and cross-service monitor overlap", () => {
+    const projectId = "22222222-2222-4222-8222-222222222222";
+    const renderIntegration = {
+      id: "11111111-1111-4111-8111-111111111111",
+      project_id: projectId,
+      provider: "render" as const,
+      provider_project_id: "srv-abc123def",
+      display_label: "Core API on Render",
+      is_active: true,
+    };
+
+    // Valid Render backend monitor passes
+    expect(
+      validateRenderApiScheduleTargets({
+        projectId,
+        integration: renderIntegration,
+        selectedMonitors: [
+          {
+            id: "mon-api",
+            project_id: projectId,
+            name: "Core API Health",
+            type: "health",
+            target_url: "https://core-api.onrender.com/health",
+          },
+        ],
+      })
+    ).toEqual({ ok: true });
+
+    // Vercel integration rejected
+    const vercelIntCheck = validateRenderApiScheduleTargets({
+      projectId,
+      integration: { ...renderIntegration, provider: "vercel" },
+      selectedMonitors: [
+        {
+          id: "mon-api",
+          project_id: projectId,
+          name: "Core API",
+          type: "backend",
+          target_url: "https://api.example.com/health",
+        },
+      ],
+    });
+    expect(vercelIntCheck.ok).toBe(false);
+
+    // Vercel frontend URL rejected under Render API schedule
+    const vercelMonitorCheck = validateRenderApiScheduleTargets({
+      projectId,
+      integration: renderIntegration,
+      selectedMonitors: [
+        {
+          id: "mon-web",
+          project_id: projectId,
+          name: "Web Frontend",
+          type: "frontend",
+          target_url: "https://portfolio.vercel.app/",
+        },
+      ],
+    });
+    expect(vercelMonitorCheck.ok).toBe(false);
+
+    // Custom-domain frontend monitor rejected unless explicitly *.onrender.com
+    const customFrontendCheck = validateRenderApiScheduleTargets({
+      projectId,
+      integration: renderIntegration,
+      selectedMonitors: [
+        {
+          id: "mon-web",
+          project_id: projectId,
+          name: "Custom Frontend",
+          type: "frontend",
+          target_url: "https://app.example.com/",
+        },
+      ],
+    });
+    expect(customFrontendCheck.ok).toBe(false);
+
+    // Overlapping monitor already owned by another Render service schedule rejected
+    const overlapCheck = validateRenderApiScheduleTargets({
+      projectId,
+      integration: renderIntegration,
+      selectedMonitors: [
+        {
+          id: "mon-api",
+          project_id: projectId,
+          name: "Core API",
+          type: "backend",
+          target_url: "https://core-api.onrender.com/health",
+        },
+      ],
+      otherActiveRenderApiSchedules: [
+        {
+          id: "other-sched",
+          deployment_integration_id: "99999999-9999-4999-8999-999999999999",
+          monitor_ids: ["mon-api"],
+        },
+      ],
+    });
+    expect(overlapCheck.ok).toBe(false);
+  });
+
+  it("handles official Render API responses, 202 Accepted non-completion, 429 rate-limit headers, auth/404 errors, and backoff", async () => {
+    const nowMs = 1_765_000_000_000;
+    const rateHeaders = new Headers({
+      "Ratelimit-Limit": "100",
+      "Ratelimit-Remaining": "0",
+      "Ratelimit-Reset": String(Math.floor((nowMs + 45_000) / 1000)),
+    });
+    const parsedLimit = parseRenderRateLimitHeaders(rateHeaders, nowMs);
+    expect(parsedLimit.limit).toBe(100);
+    expect(parsedLimit.remaining).toBe(0);
+    expect(parsedLimit.retryAfterMs).toBeGreaterThanOrEqual(44_000);
+
+    expect(
+      computeProviderRetryDelayMs({
+        attemptCount: 1,
+        rateLimited: true,
+        retryAfterMs: 45_000,
+      })
+    ).toBe(45_000);
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      expect(init?.headers).toMatchObject({
+        Authorization: "Bearer rnd_secret_test",
+      });
+      if (url.endsWith("/suspend")) {
+        return new Response(null, { status: 202 });
+      }
+      if (url.endsWith("/resume")) {
+        return new Response(JSON.stringify({ message: "Too many requests" }), {
+          status: 429,
+          headers: { "Retry-After": "30" },
+        });
+      }
+      if (url.endsWith("/services/srv-badauth")) {
+        return new Response(JSON.stringify({ message: "Unauthorized" }), {
+          status: 401,
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          id: "srv-abc123",
+          name: "core-api",
+          type: "web_service",
+          suspended: "not_suspended",
+          suspenders: [],
+          serviceDetails: { plan: "free" },
+        }),
+        { status: 200 }
+      );
+    };
+
+    const client = createRenderApiClient(mockFetch);
+
+    // 202 Accepted sets accepted=true with service=null -> caller MUST verify via GET
+    const suspendRes = await client.suspendService("srv-abc123", "rnd_secret_test");
+    expect(suspendRes.ok).toBe(true);
+    expect(suspendRes.httpStatus).toBe(202);
+    expect(suspendRes.accepted).toBe(true);
+    expect(suspendRes.service).toBeNull();
+
+    // 429 classifies as retryable + rateLimited with parsed Retry-After
+    const rateRes = await client.resumeService("srv-abc123", "rnd_secret_test");
+    expect(rateRes.ok).toBe(false);
+    expect(rateRes.httpStatus).toBe(429);
+    expect(rateRes.retryable).toBe(true);
+    expect(rateRes.rateLimited).toBe(true);
+    expect(rateRes.retryAfterMs).toBe(30_000);
+
+    // 401 classifies as non-retryable auth failure
+    const authRes = await client.getService("srv-badauth", "rnd_secret_test");
+    expect(authRes.ok).toBe(false);
+    expect(authRes.retryable).toBe(false);
+    expect(authRes.errorCode).toBe("render_auth_failed");
+
+    // GET service inspects suspended & plan cleanly
+    const getRes = await client.getService("srv-abc123", "rnd_secret_test");
+    expect(getRes.ok).toBe(true);
+    expect(getRes.service?.suspended).toBe("not_suspended");
+    expect(getRes.service?.plan).toBe("free");
+  });
+
+  it("plans Render API schedules through suspending and resuming states and counts suspending toward concurrency limit", () => {
+    const sRender = makeSchedule({
+      id: "sched-render",
+      name: "Render Backend API",
+      sleep_mode: "render_api",
+      deployment_integration_id: "11111111-1111-4111-8111-111111111111",
+      mode: "custom",
+      preferred_start_minute: 60, // 01:00–03:00
+      duration_minutes: 120,
+      monitor_ids: ["m-render"],
+    });
+    const sPassive = makeSchedule({
+      id: "sched-passive",
+      name: "Passive Worker",
+      sleep_mode: "passive",
+      mode: "custom",
+      preferred_start_minute: 61,
+      duration_minutes: 120,
+      monitor_ids: ["m-passive"],
+    });
+
+    // Entry queues start_provider_suspend (does NOT jump directly to sleeping)
+    // and blocks sPassive from violating maxConcurrentSleeping = 1
+    const startPlan = planLifecycleStep({
+      schedules: [sRender, sPassive],
+      occurrences: [],
+      maxConcurrentSleeping: 1,
+      nowMs: Date.parse("2026-12-06T01:02:00.000Z"),
+    });
+    expect(startPlan.actions.find((a) => a.scheduleId === "sched-render")?.type).toBe(
+      "start_provider_suspend"
+    );
+    expect(startPlan.actions.find((a) => a.scheduleId === "sched-passive")?.type).toBe(
+      "skip_conflict"
+    );
+    expect(startPlan.suspendingMonitorIds.has("m-render")).toBe(true);
+    expect(startPlan.sleepingMonitorIds.has("m-render")).toBe(false);
+
+    // Exiting sleeping Render API schedule enters `resuming` rather than immediately warming_up
+    const sleepingRender = makeSchedule({
+      ...sRender,
+      lifecycle_state: "sleeping",
+      current_occurrence_id: "occ-r1",
+      next_resume_at: "2026-12-06T03:00:00.000Z",
+    });
+    const endPlan = planLifecycleStep({
+      schedules: [sleepingRender],
+      occurrences: [],
+      maxConcurrentSleeping: 1,
+      nowMs: Date.parse("2026-12-06T03:00:15.000Z"),
+    });
+    expect(endPlan.actions[0]?.type).toBe("start_provider_resume");
+    expect(endPlan.resumingMonitorIds.has("m-render")).toBe(true);
+    expect(endPlan.warmingMonitorIds.has("m-render")).toBe(false);
+
+    // Aborting a `suspending` schedule whose window ended transitions safely to abort_suspending -> resuming
+    const lateSuspending = makeSchedule({
+      ...sRender,
+      lifecycle_state: "suspending",
+      current_occurrence_id: "occ-r2",
+      next_resume_at: "2026-12-06T03:00:00.000Z",
+    });
+    const abortPlan = planLifecycleStep({
+      schedules: [lateSuspending],
+      occurrences: [],
+      maxConcurrentSleeping: 1,
+      nowMs: Date.parse("2026-12-06T03:05:00.000Z"),
+    });
+    expect(abortPlan.actions[0]?.type).toBe("abort_suspending");
+    expect(abortPlan.resumingMonitorIds.has("m-render")).toBe(true);
   });
 });

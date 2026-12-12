@@ -8,6 +8,7 @@ import {
   MONITOR_TYPES,
   PROJECT_ENVIRONMENTS,
   SLEEP_DEFAULTS,
+  SLEEP_MODES,
   SLEEP_RECURRENCE_TYPES,
   SLEEP_SCHEDULE_MODES,
 } from "@/lib/constants/monitoring";
@@ -316,9 +317,10 @@ export type SleepCoordinatorSettingsInput = z.infer<
 export const serviceSleepScheduleInputSchema = z
   .object({
     project_id: z.string().uuid("Select a valid project"),
+    sleep_mode: z.enum(SLEEP_MODES).default("passive"),
     deployment_integration_id: z
       .string()
-      .uuid()
+      .uuid("Select a valid Render integration")
       .nullable()
       .optional()
       .default(null),
@@ -381,6 +383,14 @@ export const serviceSleepScheduleInputSchema = z
     is_enabled: z.boolean().default(true),
   })
   .superRefine((data, ctx) => {
+    if (data.sleep_mode === "render_api" && !data.deployment_integration_id) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["deployment_integration_id"],
+        message:
+          "Select a connected Render deployment integration when using Render API suspend/resume mode",
+      });
+    }
     if (data.recurrence === "weekly" && data.days_of_week.length === 0) {
       ctx.addIssue({
         code: "custom",

@@ -9,11 +9,14 @@ import {
   CalendarClock,
   Clock,
   Info,
+  Loader2,
   Moon,
   Pause,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
+  ServerCog,
   SkipForward,
   SlidersHorizontal,
   Sunrise,
@@ -42,6 +45,8 @@ import { LocalTimestamp } from "@/components/shared/local-timestamp";
 import {
   deleteSleepScheduleAction,
   emergencyResumeSleepScheduleAction,
+  reconcileSleepScheduleStateAction,
+  retrySleepProviderAction,
   skipNextSleepOccurrenceAction,
   toggleSleepScheduleEnabledAction,
   toggleSleepSchedulePausedAction,
@@ -97,6 +102,22 @@ function ScheduleLifecycleBadge({
 }: {
   schedule: SleepScheduleWithContext;
 }) {
+  if (schedule.lifecycle_state === "resuming") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-600 dark:text-sky-400 whitespace-nowrap">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+        <span>Resuming on Render</span>
+      </span>
+    );
+  }
+  if (schedule.lifecycle_state === "suspending") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+        <span>Suspending on Render</span>
+      </span>
+    );
+  }
   if (!schedule.is_enabled) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground whitespace-nowrap">
@@ -117,7 +138,11 @@ function ScheduleLifecycleBadge({
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
         <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>Scheduled Sleep</span>
+        <span>
+          {schedule.sleep_mode === "render_api"
+            ? "Suspended (Render)"
+            : "Scheduled Sleep"}
+        </span>
       </span>
     );
   }
@@ -146,18 +171,23 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
   const [busyScheduleId, setBusyScheduleId] = React.useState<string | null>(
     null
   );
+  const [busyActionId, setBusyActionId] = React.useState<string | null>(null);
   const [referenceNowMs] = React.useState<number>(() => Date.now());
 
   const {
     coordinatorSettings,
+    renderApiKeyConfigured,
+    renderIntegrations,
     schedules,
     previewOccurrences,
     conflictWarnings,
     recentOccurrences,
+    providerActions,
     lifecycleEvents,
     monitorsByProject,
     stats,
     migrationRequired,
+    providerMigrationRequired,
   } = data;
 
   const schedulableProjectsCount = monitorsByProject.filter(
@@ -171,8 +201,10 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
   const scheduleConflictWarnings = schedules.filter((s) =>
     Boolean(s.conflict_warning)
   );
+  const hasRenderApiSchedules = schedules.some(
+    (s) => s.sleep_mode === "render_api"
+  );
 
-  // Build 7-day UTC/local day buckets for compact timeline visualization
   const timelineDays = React.useMemo(() => {
     const startMs = referenceNowMs;
     const dayMs = 24 * 60 * 60 * 1000;
@@ -221,9 +253,27 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
     setBusyScheduleId(null);
     if (!res.ok) {
       toast.error(res.error ?? "Scheduling operation failed.");
+      router.refresh();
       return;
     }
     toast.success(successMsg);
+    router.refresh();
+  };
+
+  const handleRetryAction = async (actionId: string) => {
+    setBusyActionId(actionId);
+    const res = await retrySleepProviderAction(actionId);
+    setBusyActionId(null);
+    if (!res.ok) {
+      toast.error(res.error ?? "Failed to retry Render provider action.");
+      router.refresh();
+      return;
+    }
+    toast.success(
+      res.data?.outcome === "confirmed"
+        ? "Render confirmed the state transition."
+        : "Render accepted the retry and is awaiting confirmation."
+    );
     router.refresh();
   };
 
@@ -237,9 +287,9 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
               Scheduled Service Sleep
             </h1>
             <p className="mt-2 text-xs text-muted-foreground leading-relaxed max-w-2xl">
-              Pause health checks for idle frontend, backend, and health-check
-              services during quiet hours so auto-sleeping platforms can enter
-              standby naturally without triggering false outage incidents.
+              Coordinate quiet-hour monitoring pauses for any platform, or opt
+              in to Render API mode to suspend and resume connected Render
+              services with verified provider state transitions.
             </p>
           </div>
 
@@ -261,6 +311,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             <ScheduleFormDialog
               mode="create"
               monitorsByProject={monitorsByProject}
+              renderIntegrations={renderIntegrations}
+              renderApiKeyConfigured={renderApiKeyConfigured}
               coordinatorSettings={coordinatorSettings}
               trigger={
                 <Button type="button" size="sm" disabled={migrationRequired}>
@@ -274,7 +326,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
       </header>
 
       {/* Pending Migration Alert */}
-      {migrationRequired ? (
+      {migrationRequired || providerMigrationRequired ? (
         <div
           role="alert"
           className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-5 flex items-start gap-3 text-xs text-amber-800 dark:text-amber-300"
@@ -282,19 +334,28 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1">
             <p className="font-semibold">
-              Database sleep scheduling migrations are pending
+              {migrationRequired
+                ? "Database sleep scheduling migrations are pending"
+                : "Render API sleep queue migration (0007) is pending"}
             </p>
             <p className="leading-relaxed">
               Apply{" "}
+              {migrationRequired ? (
+                <>
+                  <code className="font-mono text-foreground">
+                    supabase/migrations/202612060005_service_sleep_management.sql
+                  </code>
+                  ,{" "}
+                  <code className="font-mono text-foreground">
+                    supabase/migrations/202612060006_generalize_sleep_scheduling.sql
+                  </code>
+                  , and{" "}
+                </>
+              ) : null}
               <code className="font-mono text-foreground">
-                supabase/migrations/202612060005_service_sleep_management.sql
+                supabase/migrations/202612120007_render_api_sleep_management.sql
               </code>{" "}
-              and{" "}
-              <code className="font-mono text-foreground">
-                supabase/migrations/202612060006_generalize_sleep_scheduling.sql
-              </code>{" "}
-              in your Supabase SQL Editor, then refresh this page to enable
-              durable service sleep scheduling. Check{" "}
+              in your Supabase SQL Editor, then refresh. See{" "}
               <Link href="/setup" className="underline font-medium">
                 /setup
               </Link>{" "}
@@ -304,30 +365,30 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
         </div>
       ) : null}
 
-      {/* Important Operational & Provider Caveat */}
+      {/* Important Operational & Dual-Mode Explanation */}
       <div className="rounded-xl border border-border bg-card px-5 py-4 flex items-start gap-3 text-xs text-muted-foreground">
         <Info className="h-4 w-4 shrink-0 mt-0.5 text-accent" aria-hidden="true" />
         <div className="space-y-1 leading-relaxed">
           <p className="font-medium text-foreground">
-            Passive Health-Check Pause Only (Provider-Independent)
+            Passive Mode (Any Platform) &amp; Opt-In Render API Suspend/Resume
           </p>
           <p>
-            PulseWatch never calls hosting-provider suspend or resume APIs and
-            never requires provider OAuth tokens or API keys. Works across any
-            hosting platform (Render, Fly.io, Railway, Cloud Run, Vercel, or
-            custom servers): during a sleep window, PulseWatch stops sending
-            health checks so native idle-sleep can operate naturally;{" "}
-            <strong className="font-medium text-foreground">
-              actual host suspension is not guaranteed if external application
-              traffic continues.
-            </strong>{" "}
-            Unlike{" "}
+            By default, schedules run in{" "}
+            <strong className="font-medium text-foreground">Passive</strong>{" "}
+            mode across any hosting provider (stopping checks so idle spin-down
+            happens naturally when external traffic is absent). For Render
+            services, opt into{" "}
+            <strong className="font-medium text-foreground">Render API</strong>{" "}
+            mode (authenticated server-side via{" "}
+            <code className="font-mono text-foreground">RENDER_API_KEY</code> —{" "}
+            {renderApiKeyConfigured ? "configured" : "not set"}) so PulseWatch
+            suspends, verifies, and resumes the exact Render service before
+            warm-up grace begins. Sleep windows are excluded from coverage
+            denominators unlike{" "}
             <Link href="/projects" className="text-accent hover:underline">
               Maintenance Windows
-            </Link>{" "}
-            (which keep checks running and suppress emails), sleep windows stop
-            monitoring traffic altogether and are excluded from coverage
-            denominators.
+            </Link>
+            .
           </p>
         </div>
       </div>
@@ -348,22 +409,25 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             </span>
           </p>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            {schedulableProjectsCount} project(s) · {totalMonitorsCount} monitor(s) available
+            {schedulableProjectsCount} project(s) · {totalMonitorsCount}{" "}
+            monitor(s)
           </p>
         </div>
 
         <div className="p-5">
           <p className="text-xs font-medium text-muted-foreground">
-            Sleeping / Warming Now
+            Sleeping / Transitioning
           </p>
           <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
             <AnimatedNumber value={stats.sleepingNow} />
             <span className="text-sm font-normal text-sky-600 dark:text-sky-400 ml-2">
-              +{stats.warmingUpNow} warm-up
+              {stats.transitioningNow > 0
+                ? `+${stats.transitioningNow} syncing`
+                : `+${stats.warmingUpNow} warm-up`}
             </span>
           </p>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            Driven durably by 1-minute pg_cron
+            {stats.warmingUpNow} in warm-up grace · 1m pg_cron
           </p>
         </div>
 
@@ -378,7 +442,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             </span>
           </p>
           <p className="mt-1.5 text-xs text-muted-foreground font-mono tabular-nums">
-            Quiet {formatMinuteLabel(coordinatorSettings.quiet_hours_start_minute)}–
+            Quiet{" "}
+            {formatMinuteLabel(coordinatorSettings.quiet_hours_start_minute)}–
             {formatMinuteLabel(coordinatorSettings.quiet_hours_end_minute)} (
             {coordinatorSettings.default_timezone})
           </p>
@@ -392,9 +457,13 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             <AnimatedNumber value={stats.suppressedChecks7d} />
           </p>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            {stats.conflictsCount > 0
-              ? `${stats.conflictsCount} overlap conflict(s) detected`
-              : "No concurrency overlaps in next 7 days"}
+            {stats.failedProviderActions > 0
+              ? `${stats.failedProviderActions} failed Render action(s)`
+              : stats.pendingProviderActions > 0
+                ? `${stats.pendingProviderActions} queued Render action(s)`
+                : stats.conflictsCount > 0
+                  ? `${stats.conflictsCount} overlap conflict(s)`
+                  : "No overlap conflicts in next 7d"}
           </p>
         </div>
       </section>
@@ -460,8 +529,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
               Service Sleep Schedules
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Select any PulseWatch project and specific frontend, backend, or
-              health monitors to pause during quiet hours
+              Target project monitors passively or bind an explicit Render
+              service for API suspend and verified resume
             </p>
           </div>
         </div>
@@ -478,7 +547,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             <p className="text-xs text-muted-foreground max-w-md mx-auto leading-relaxed">
               {totalMonitorsCount === 0
                 ? "Create a PulseWatch project and add monitors first, then assign quiet-hour sleep windows here."
-                : "Create your first sleep schedule to automatically pause checks on idle services across any hosting provider without false outage alerts."}
+                : "Create your first sleep schedule to automatically pause checks or suspend connected Render services during idle hours."}
             </p>
             <div className="pt-2">
               {totalMonitorsCount === 0 ? (
@@ -489,6 +558,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                 <ScheduleFormDialog
                   mode="create"
                   monitorsByProject={monitorsByProject}
+                  renderIntegrations={renderIntegrations}
+                  renderApiKeyConfigured={renderApiKeyConfigured}
                   coordinatorSettings={coordinatorSettings}
                 />
               )}
@@ -499,6 +570,11 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
             <AnimatePresence initial={false}>
               {schedules.map((schedule) => {
                 const isBusy = busyScheduleId === schedule.id;
+                const canEmergencyResume =
+                  schedule.lifecycle_state === "sleeping" ||
+                  schedule.lifecycle_state === "suspending" ||
+                  schedule.lifecycle_state === "resuming";
+
                 return (
                   <motion.div
                     key={schedule.id}
@@ -516,7 +592,10 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                           </h3>
                           <ScheduleLifecycleBadge schedule={schedule} />
                           <span className="text-[11px] font-mono text-muted-foreground uppercase">
-                            {schedule.mode}
+                            {schedule.sleep_mode === "render_api"
+                              ? "Render API"
+                              : "Passive"}{" "}
+                            · {schedule.mode}
                           </span>
                         </div>
 
@@ -530,6 +609,21 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                           <span className="font-mono text-[11px] uppercase">
                             ({schedule.project_environment})
                           </span>
+                          {schedule.sleep_mode === "render_api" &&
+                          schedule.render_integration ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 text-foreground">
+                                <ServerCog
+                                  className="h-3 w-3 text-accent"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {schedule.render_integration.display_label}
+                                </span>
+                              </span>
+                            </>
+                          ) : null}
                           <span aria-hidden="true">·</span>
                           <span className="font-mono text-foreground/90">
                             {formatRecurrenceSummary(schedule)}
@@ -541,7 +635,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
 
                       {/* Schedule Action Controls */}
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {schedule.lifecycle_state === "sleeping" ? (
+                        {canEmergencyResume ? (
                           <Button
                             type="button"
                             size="sm"
@@ -553,12 +647,39 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                                   emergencyResumeSleepScheduleAction(
                                     schedule.id
                                   ),
-                                `Emergency Resume triggered for "${schedule.name}".`
+                                schedule.sleep_mode === "render_api"
+                                  ? `Emergency Resume sent to Render for "${schedule.name}".`
+                                  : `Emergency Resume triggered for "${schedule.name}".`
                               )
                             }
                           >
                             <Zap className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Emergency Resume</span>
+                          </Button>
+                        ) : null}
+
+                        {schedule.sleep_mode === "render_api" ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() =>
+                              runScheduleAction(
+                                schedule.id,
+                                () =>
+                                  reconcileSleepScheduleStateAction(
+                                    schedule.id
+                                  ),
+                                `Verified Render status for "${schedule.name}".`
+                              )
+                            }
+                          >
+                            <RefreshCw
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>Verify Render</span>
                           </Button>
                         ) : null}
 
@@ -623,6 +744,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                           mode="edit"
                           existing={schedule}
                           monitorsByProject={monitorsByProject}
+                          renderIntegrations={renderIntegrations}
+                          renderApiKeyConfigured={renderApiKeyConfigured}
                           coordinatorSettings={coordinatorSettings}
                           trigger={
                             <Button
@@ -683,9 +806,10 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                               </AlertDialogTitle>
                               <AlertDialogDescription>
                                 Deleting &ldquo;{schedule.name}&rdquo; stops
-                                scheduled sleep windows for its monitors. If
-                                currently sleeping, monitoring checks will
-                                resume immediately.
+                                scheduled sleep windows for its monitors.{" "}
+                                {schedule.sleep_mode === "render_api"
+                                  ? "If currently suspended or suspending on Render, PulseWatch will automatically trigger and verify service resume."
+                                  : "If currently sleeping, monitoring checks will resume immediately."}
                               </AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
@@ -706,6 +830,51 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                         </AlertDialog>
                       </div>
                     </div>
+
+                    {/* Provider Action Error Alert Strip */}
+                    {schedule.last_provider_error ? (
+                      <div
+                        role="alert"
+                        className="px-5 py-2.5 border-b border-border bg-rose-500/8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-rose-600 dark:text-rose-400"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <AlertTriangle
+                            className="h-3.5 w-3.5 shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
+                          <span className="break-words">
+                            {schedule.last_provider_error}
+                          </span>
+                        </div>
+                        {schedule.latest_provider_action &&
+                        (schedule.latest_provider_action.status === "failed" ||
+                          schedule.latest_provider_action.status ===
+                            "awaiting_confirmation" ||
+                          schedule.latest_provider_action.status ===
+                            "pending") ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={
+                              busyActionId === schedule.latest_provider_action.id
+                            }
+                            onClick={() =>
+                              handleRetryAction(
+                                schedule.latest_provider_action!.id
+                              )
+                            }
+                            className="shrink-0 h-7 text-xs"
+                          >
+                            <RefreshCw
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                            <span>Retry Action</span>
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {/* Schedule Telemetry & Associated Monitors Strip */}
                     <div className="px-5 py-3.5 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
@@ -740,16 +909,23 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                         <p className="text-[11px] text-muted-foreground">
                           {schedule.lifecycle_state === "sleeping"
                             ? "Resumes Monitoring At"
-                            : schedule.lifecycle_state === "warming_up"
-                              ? "Warm-up Grace Ends At"
-                              : "Next Scheduled Sleep"}
+                            : schedule.lifecycle_state === "suspending"
+                              ? "Suspending (Window Ends)"
+                              : schedule.lifecycle_state === "resuming"
+                                ? "Awaiting Render Resume"
+                                : schedule.lifecycle_state === "warming_up"
+                                  ? "Warm-up Grace Ends At"
+                                  : "Next Scheduled Sleep"}
                         </p>
                         <p className="mt-1 font-mono tabular-nums text-foreground">
-                          {schedule.lifecycle_state === "sleeping" ? (
+                          {schedule.lifecycle_state === "sleeping" ||
+                          schedule.lifecycle_state === "suspending" ? (
                             <LocalTimestamp
                               iso={schedule.next_resume_at}
                               mode="full"
                             />
+                          ) : schedule.lifecycle_state === "resuming" ? (
+                            "Polling Render API..."
                           ) : schedule.lifecycle_state === "warming_up" ? (
                             <LocalTimestamp
                               iso={schedule.warmup_until}
@@ -768,11 +944,29 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
 
                       <div>
                         <p className="text-[11px] text-muted-foreground">
-                          Warm-up Grace · Next Sleep After Resume
+                          {schedule.sleep_mode === "render_api"
+                            ? "Render Provider State · Warm-up Grace"
+                            : "Warm-up Grace · Next Sleep After Resume"}
                         </p>
                         <p className="mt-1 font-mono tabular-nums text-foreground">
+                          {schedule.sleep_mode === "render_api" ? (
+                            <>
+                              {schedule.last_provider_state ?? "unverified"}
+                              {schedule.last_provider_sync_at ? (
+                                <>
+                                  {" ("}
+                                  <LocalTimestamp
+                                    iso={schedule.last_provider_sync_at}
+                                  />
+                                  {")"}
+                                </>
+                              ) : null}
+                              {" · "}
+                            </>
+                          ) : null}
                           {schedule.warmup_grace_seconds}s grace
-                          {schedule.next_sleep_at &&
+                          {schedule.sleep_mode !== "render_api" &&
+                          schedule.next_sleep_at &&
                           schedule.lifecycle_state !== "active" ? (
                             <>
                               {" · "}
@@ -789,6 +983,159 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
           </div>
         )}
       </section>
+
+      {/* Render Provider Action Queue (visible when Render API schedules or actions exist) */}
+      {hasRenderApiSchedules || providerActions.length > 0 ? (
+        <section className="console-panel rounded-xl overflow-hidden">
+          <div className="border-b border-border bg-card-elevated/60 px-5 py-4 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-foreground flex items-center gap-2">
+                <ServerCog
+                  className="h-4 w-4 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span>Render Provider Action Queue</span>
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Idempotent suspend &amp; resume requests verified against Render
+                service state before transitions complete
+              </p>
+            </div>
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {providerActions.length} action(s)
+            </span>
+          </div>
+
+          {providerActions.length === 0 ? (
+            <div className="p-6 text-xs text-muted-foreground">
+              No Render suspend or resume API calls queued yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-80 overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-muted-foreground">
+                    <th className="px-5 py-2.5 font-medium">Action</th>
+                    <th className="px-4 py-2.5 font-medium">Service</th>
+                    <th className="px-4 py-2.5 font-medium">Status</th>
+                    <th className="px-4 py-2.5 font-medium">Provider State</th>
+                    <th className="px-4 py-2.5 font-medium text-right">
+                      Attempts
+                    </th>
+                    <th className="px-5 py-2.5 font-medium text-right">
+                      Control
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {providerActions.slice(0, 30).map((act) => {
+                    const canRetry =
+                      act.status === "failed" ||
+                      act.status === "pending" ||
+                      act.status === "awaiting_confirmation";
+                    const isRetrying = busyActionId === act.id;
+                    return (
+                      <tr
+                        key={act.id}
+                        className="hover:bg-muted/45 transition-colors align-top"
+                      >
+                        <td className="px-5 py-2.5">
+                          <span className="font-mono uppercase font-semibold text-foreground">
+                            {act.action_type}
+                          </span>
+                          <span className="block text-[11px] text-muted-foreground">
+                            {act.trigger_source.replace(/_/g, " ")}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="font-medium text-foreground">
+                            {act.schedule_name}
+                          </span>
+                          <span className="block text-[11px] text-muted-foreground">
+                            {act.project_name}
+                            {act.integration_label
+                              ? ` · ${act.integration_label}`
+                              : ""}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span
+                            className={`font-mono text-[11px] capitalize ${
+                              act.status === "succeeded"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : act.status === "failed"
+                                  ? "text-rose-600 dark:text-rose-400"
+                                  : act.status === "awaiting_confirmation"
+                                    ? "text-sky-600 dark:text-sky-400"
+                                    : "text-muted-foreground"
+                            }`}
+                          >
+                            {act.status.replace(/_/g, " ")}
+                          </span>
+                          {act.last_http_status ? (
+                            <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
+                              HTTP {act.last_http_status}
+                            </span>
+                          ) : null}
+                          {act.last_error ? (
+                            <span className="block text-[11px] text-rose-600 dark:text-rose-400 max-w-xs break-words mt-0.5">
+                              {act.last_error}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-[11px] text-muted-foreground">
+                          <span>{act.last_provider_state ?? "—"}</span>
+                          {act.last_suspenders?.length ? (
+                            <span className="block text-[10px]">
+                              suspenders: {act.last_suspenders.join(", ")}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-right text-muted-foreground">
+                          {act.attempt_count}/{act.max_attempts}
+                          {act.status !== "succeeded" &&
+                          act.status !== "canceled" &&
+                          act.status !== "failed" ? (
+                            <span className="block text-[10px]">
+                              <LocalTimestamp iso={act.next_attempt_at} />
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="px-5 py-2.5 text-right whitespace-nowrap">
+                          {canRetry ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isRetrying}
+                              onClick={() => handleRetryAction(act.id)}
+                              className="h-7 text-[11px]"
+                            >
+                              <RefreshCw
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {act.status === "awaiting_confirmation"
+                                  ? "Check Now"
+                                  : "Retry"}
+                              </span>
+                            </Button>
+                          ) : (
+                            <span className="text-[11px] text-muted-foreground font-mono">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : null}
 
       {/* 7-Day Visual Preview & Chronological Upcoming Occurrences */}
       <section className="console-panel rounded-xl overflow-hidden">
@@ -825,7 +1172,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                 {day.segments.map((seg) => (
                   <div
                     key={`${seg.schedule_id}-${seg.starts_at}-${day.idx}`}
-                    title={`${seg.schedule_name} (${formatDurationLabel(seg.duration_minutes)})`}
+                    title={`${seg.schedule_name} (${seg.sleep_mode === "render_api" ? "Render API" : "Passive"} · ${formatDurationLabel(seg.duration_minutes)})`}
                     style={{
                       left: `${seg.leftPct}%`,
                       width: `${seg.widthPct}%`,
@@ -893,7 +1240,10 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                       </span>
                     </td>
                     <td className="px-4 py-2.5 font-mono uppercase text-[11px] text-muted-foreground">
-                      {occ.mode}
+                      {occ.sleep_mode === "render_api"
+                        ? "Render API"
+                        : "Passive"}{" "}
+                      · {occ.mode}
                     </td>
                     <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">
                       <LocalTimestamp iso={occ.starts_at} mode="full" />
@@ -952,7 +1302,7 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                       </span>
                     </span>
                     <span className="font-mono capitalize text-muted-foreground">
-                      {occ.status.replace("_", " ")} ·{" "}
+                      {occ.status.replace(/_/g, " ")} ·{" "}
                       {occ.checks_suppressed_count} checks paused
                     </span>
                   </div>
@@ -960,6 +1310,9 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
                     <span>
                       <LocalTimestamp iso={occ.scheduled_start_at} mode="full" />{" "}
                       → <LocalTimestamp iso={occ.scheduled_end_at} />
+                    </span>
+                    <span className="uppercase">
+                      {occ.sleep_mode === "render_api" ? "Render API" : "Passive"}
                     </span>
                   </div>
                   {occ.resolution_reason ? (
@@ -989,8 +1342,8 @@ export function SchedulingWorkspace({ data }: SchedulingWorkspaceProps) {
 
           {lifecycleEvents.length === 0 ? (
             <div className="p-6 text-xs text-muted-foreground">
-              Lifecycle transitions, pauses, skips, and emergency resumes will
-              appear here.
+              Lifecycle transitions, Render API verifications, pauses, skips,
+              and emergency resumes will appear here.
             </div>
           ) : (
             <div className="divide-y divide-border max-h-96 overflow-y-auto">

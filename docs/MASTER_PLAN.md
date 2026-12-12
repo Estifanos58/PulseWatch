@@ -293,13 +293,14 @@ A missing check is a monitoring-data gap, not evidence that the target is health
 
 ### 5.6 Scheduled Service Sleep & Warm-Up Grace Lifecycle
 
-PulseWatch supports durable **Scheduled Service Sleep Management** (distinct from Maintenance Windows) to reduce unnecessary health-check requests against idle services across any hosting provider (such as Render, Fly.io, Railway, Cloud Run, Vercel, or custom servers) without relying on provider suspend/resume APIs, OAuth tokens, or provider API keys.
+PulseWatch supports durable **Scheduled Service Sleep Management** (distinct from Maintenance Windows) with two execution modes:
 
-- **Separation from Maintenance Windows:** Maintenance Windows keep active monitoring checks running and suppress outage alert emails; Scheduled Service Sleep stops sending scheduled checks altogether during the configured sleep window so idle-sleep can engage naturally.
-- **Passive pause limitation:** Because PulseWatch never calls external provider suspend APIs, host suspension is not guaranteed if external user or webhook traffic continues hitting the target service.
-- **States:** `active` -> `sleeping` -> `warming_up` -> `active`.
-- **Sleeping monitors:** Evaluated conservatively as `unknown` with `is_stale = false` (`Scheduled Sleep`), suppressed from scheduled cron checks (their `next_check_at` advances to `next_resume_at` so they do not starve cron batches), excluded from stale-monitor watchdog warnings, and excluded from falsely degrading mixed awake/sleeping projects.
-- **Warm-up Grace Window:** Upon sleep completion or Emergency Resume, monitoring checks resume immediately under a configurable `warmup_grace_seconds` deadline (`warmup_until`). Cold-start errors within `[sleep_ended_at, warmup_until)` record diagnostic check rows without opening outage incidents or incrementing failure streaks toward false outages. Normal outage detection resumes once `now >= warmup_until`.
+- **Passive Mode (Default, Provider-Independent):** Stops sending health checks to targeted monitors during quiet hours across any hosting platform (Render, Fly.io, Railway, Cloud Run, Vercel, or custom servers) without requiring provider API keys or OAuth. Because external user/webhook traffic is outside PulseWatch control, host idle spin-down is not guaranteed if real traffic continues.
+- **Render API Mode (Opt-In for Render Services):** Calls the official Render REST API (`POST /v1/services/{id}/suspend`, `POST /v1/services/{id}/resume`, verified via `GET /v1/services/{id}`) using a strictly server-only `RENDER_API_KEY`. Selected monitors are validated against the bound active Render integration so unrelated frontends or non-Render targets cannot be suspended accidentally.
+- **Separation from Maintenance Windows:** Maintenance Windows keep active monitoring checks running and suppress outage alert emails; Scheduled Service Sleep stops sending scheduled checks altogether during the configured sleep window.
+- **States:** `active` -> (`suspending` ->) `sleeping` -> (`resuming` ->) `warming_up` -> `active`. Render API schedules never enter `sleeping` or `warming_up` from an HTTP `202` alone—an explicit `GET /v1/services/{id}` verification confirms `suspended` / `not_suspended` first.
+- **Sleeping & Transitioning monitors:** Evaluated conservatively as `unknown` with `is_stale = false`, suppressed from scheduled cron checks, excluded from stale-monitor watchdog warnings, and excluded from falsely degrading mixed awake/sleeping projects.
+- **Warm-up Grace Window:** Upon sleep completion or confirmed Emergency Resume, monitoring checks resume immediately under a configurable `warmup_grace_seconds` deadline (`warmup_until`). Cold-start errors within `[sleep_ended_at, warmup_until)` record diagnostic check rows without opening outage incidents or incrementing failure streaks toward false outages. Normal outage detection resumes once `now >= warmup_until`.
 
 ---
 
@@ -618,13 +619,14 @@ Avoid adding elaborate multi-user preference models in the single-owner MVP.
 - Do not add time-series infrastructure for the initial workload.
 - Do not store redundant derived values unless there is a documented performance reason and a clear refresh strategy.
 
-### 8.10 Service Sleep Management tables (Migrations `202612060005_service_sleep_management.sql` & `202612060006_generalize_sleep_scheduling.sql`)
+### 8.10 Service Sleep Management tables (Migrations `0005`, `0006` & `202612120007_render_api_sleep_management.sql`)
 
 - `sleep_coordinator_settings`: singleton `'owner'` coordinator configuration (`max_concurrent_sleeping`, quiet hours, `default_timezone`, `default_warmup_grace_seconds`).
-- `service_sleep_schedules`: project target (`project_id`), optional legacy nullable `deployment_integration_id` (`ON DELETE SET NULL` per Migration 0006), scheduling mode (`automatic` / `custom`), recurrence (`daily` / `weekly` / `monthly` / `one_time`), IANA timezone, duration (`30..1440` minutes), `warmup_grace_seconds`, durable `lifecycle_state` (`active` / `sleeping` / `warming_up`), and conflict warning metadata.
-- `service_sleep_schedule_monitors`: many-to-many join mapping each schedule to specific `monitors` (frontend, backend, health, or custom) owned by `project_id`.
-- `service_sleep_occurrences`: idempotent executed, skipped, canceled, or emergency-resumed sleep windows (`idempotency_key`, `checks_suppressed_count`, `warmup_ends_at`, optional nullable `deployment_integration_id`).
-- `service_sleep_lifecycle_events`: chronological scheduler and owner audit log (`schedule_created`, `sleep_started`, `sleep_ended`, `warmup_completed`, `sleep_skipped_conflict`, `emergency_resumed`, `window_canceled`, `schedule_paused`, `schedule_resumed`, etc.).
+- `service_sleep_schedules`: project target (`project_id`), `sleep_mode` (`passive` / `render_api`), optional nullable `deployment_integration_id` (`ON DELETE SET NULL` per Migration 0006; required when `sleep_mode = 'render_api'`), scheduling mode (`automatic` / `custom`), recurrence (`daily` / `weekly` / `monthly` / `one_time`), IANA timezone, duration (`30..1440` minutes), `warmup_grace_seconds`, durable `lifecycle_state` (`active` / `suspending` / `sleeping` / `resuming` / `warming_up`), provider sync snapshot (`last_provider_state`, `last_provider_sync_at`, `last_provider_error`), and conflict warning metadata.
+- `service_sleep_schedule_monitors`: many-to-many join mapping each schedule to specific `monitors` owned by `project_id`.
+- `service_sleep_occurrences`: idempotent executed, transitioning, skipped, canceled, or emergency-resumed sleep windows (`idempotency_key`, `sleep_mode`, `checks_suppressed_count`, `warmup_ends_at`, optional nullable `deployment_integration_id`).
+- `service_sleep_provider_actions` (Migration `0007`): durable, lease-safe (`claim_due_sleep_provider_actions` RPC) queue for Render suspend/resume API calls and state verification (`action_type`, `trigger_source`, `idempotency_key`, `status`, `attempt_count`, `next_attempt_at`, `last_http_status`, `last_provider_state`, `last_suspenders`, `last_error`, `accepted_at`, `confirmed_at`), preserving safe resume actions via `ON DELETE SET NULL` even if a sleeping schedule is deleted.
+- `service_sleep_lifecycle_events`: chronological scheduler, Render API, and owner audit log (`schedule_created`, `sleep_started`, `sleep_ended`, `warmup_completed`, `provider_suspend_*`, `provider_resume_*`, `provider_state_reconciled`, `emergency_resumed`, `window_canceled`, `schedule_paused`, `schedule_resumed`, etc.).
 
 ---
 
@@ -1158,16 +1160,17 @@ Acceptance:
 
 Deliver:
 
-- Provider-independent project and monitor selection across any hosting platform (frontend, backend, health, or custom monitors without provider suspend APIs, API keys, or OAuth).
+- Dual sleep modes: default provider-independent **Passive** sleep (pauses checks across any hosting platform without provider credentials) plus opt-in **Render API** suspend/resume (`RENDER_API_KEY` server-only, bound to verified Render service integrations with strict non-Render frontend guards).
 - Daily, weekly, monthly, and one-time recurrence with IANA timezone & DST support and duration presets/custom hours.
 - Global sleep coordinator (`max_concurrent_sleeping = 1` default), automatic nighttime slot staggering, and 7-day conflict detection.
-- Durable cron-driven lifecycle (`active` -> `sleeping` -> `warming_up` -> `active`) with batch-starvation prevention and cold-start warm-up incident suppression.
-- Dedicated `/scheduling` Service Scheduling workspace with 7-day preview timeline, emergency resume, pause/resume, skip next window, and lifecycle audit log.
+- Durable cron-driven lifecycle (`active` -> `suspending` -> `sleeping` -> `resuming` -> `warming_up` -> `active`) backed by an idempotent provider-action queue, explicit `GET` state verification, rate-limit backoff, and safe recovery on errors, pauses, or deletion.
+- Dedicated `/scheduling` Service Scheduling workspace with 7-day preview timeline, Render Provider Action Queue, verify/retry controls, emergency resume, pause/resume, skip next window, and lifecycle audit log.
 - Analytics coverage exclusion and `plannedSleepMinutes` reporting.
 
 Acceptance:
 
-- Sleeping monitors do not receive scheduled checks or trigger false outage incidents/stale warnings.
+- Sleeping and transitioning monitors do not receive scheduled checks or trigger false outage incidents/stale warnings.
+- Render API schedules confirm actual provider state before entering `sleeping` or `warming_up` and never leave a service unintentionally suspended on pause, disable, deletion, or window expiration.
 - Concurrency limits are enforced both at slot planning time and atomically at runtime.
 - Planned sleep periods are accounted for separately in coverage denominators and UI labels.
 

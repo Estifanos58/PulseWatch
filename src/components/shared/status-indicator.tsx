@@ -78,6 +78,36 @@ export function StatusIndicator({
     );
   }
 
+  if (sleepState === "suspending") {
+    return (
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 text-violet-600 dark:text-violet-400",
+          textSize,
+          className
+        )}
+      >
+        <Moon className={iconSize} aria-hidden="true" />
+        <span>Suspending</span>
+      </span>
+    );
+  }
+
+  if (sleepState === "resuming") {
+    return (
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 text-sky-600 dark:text-sky-400",
+          textSize,
+          className
+        )}
+      >
+        <Sunrise className={iconSize} aria-hidden="true" />
+        <span>Resuming</span>
+      </span>
+    );
+  }
+
   if (sleepState === "warming_up") {
     return (
       <span

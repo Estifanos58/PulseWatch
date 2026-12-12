@@ -19,6 +19,7 @@ import type {
   ProjectRecord,
   ServiceSleepLifecycleEventRecord,
   ServiceSleepOccurrenceRecord,
+  ServiceSleepProviderActionRecord,
   ServiceSleepScheduleRecord,
   SleepCoordinatorSettingsRecord,
 } from "@/types/database";
@@ -27,6 +28,8 @@ export type DataCompleteness = "complete" | "partial" | "insufficient";
 
 export type MonitorSleepOverlayState =
   | "sleeping"
+  | "suspending"
+  | "resuming"
   | "warming_up"
   | "scheduled"
   | "none";
@@ -121,10 +124,27 @@ export interface StaleMonitorAlert {
   interval_seconds: number;
 }
 
+export interface SleepProviderActionWithContext
+  extends ServiceSleepProviderActionRecord {
+  schedule_name: string;
+  project_name: string;
+  integration_label: string | null;
+}
+
 export interface SleepScheduleWithContext extends ServiceSleepScheduleRecord {
   project_name: string;
   project_slug: string;
   project_environment: ProjectEnvironment;
+  sleep_mode: NonNullable<ServiceSleepScheduleRecord["sleep_mode"]>;
+  render_integration?: {
+    id: string;
+    display_label: string;
+    provider_project_name: string | null;
+    provider_service_id: string;
+    default_environment: DeploymentEnvironment;
+    is_active: boolean;
+  } | null;
+  latest_provider_action?: ServiceSleepProviderActionRecord | null;
   monitor_ids: string[];
   monitors: Array<{
     id: string;
@@ -139,6 +159,7 @@ export interface SleepPreviewOccurrence {
   schedule_id: string;
   schedule_name: string;
   project_name: string;
+  sleep_mode: NonNullable<ServiceSleepScheduleRecord["sleep_mode"]>;
   mode: ServiceSleepScheduleRecord["mode"];
   recurrence: ServiceSleepScheduleRecord["recurrence"];
   timezone: string;
@@ -173,10 +194,22 @@ export interface SleepOccurrenceWithContext
 
 export interface SchedulingOverviewData {
   coordinatorSettings: SleepCoordinatorSettingsRecord;
+  renderApiKeyConfigured: boolean;
+  renderIntegrations: Array<{
+    id: string;
+    project_id: string;
+    project_name: string;
+    display_label: string;
+    provider_service_id: string;
+    provider_project_name: string | null;
+    default_environment: DeploymentEnvironment;
+    is_active: boolean;
+  }>;
   schedules: SleepScheduleWithContext[];
   previewOccurrences: SleepPreviewOccurrence[];
   conflictWarnings: SleepConflictWarning[];
   recentOccurrences: SleepOccurrenceWithContext[];
+  providerActions: SleepProviderActionWithContext[];
   lifecycleEvents: SleepLifecycleEventWithContext[];
   monitorsByProject: Array<{
     project_id: string;
@@ -195,11 +228,15 @@ export interface SchedulingOverviewData {
     totalSchedules: number;
     enabledSchedules: number;
     sleepingNow: number;
+    transitioningNow: number;
     warmingUpNow: number;
+    pendingProviderActions: number;
+    failedProviderActions: number;
     conflictsCount: number;
     suppressedChecks7d: number;
   };
   migrationRequired: boolean;
+  providerMigrationRequired?: boolean;
 }
 
 export interface DashboardSummary {

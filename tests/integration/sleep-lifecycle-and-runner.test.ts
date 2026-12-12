@@ -645,7 +645,7 @@ describe("Integration: Provider-Independent Service Sleep, Ownership, Lifecycle 
       if (table === "monitors") {
         return {
           select: (cols: string) => {
-            if (cols === "id, project_id") {
+            if (cols.startsWith("id, project_id")) {
               return {
                 in: async () => ({
                   data: [{ id: MON_A, project_id: PROJECT_ID }],

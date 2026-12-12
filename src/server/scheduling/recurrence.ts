@@ -218,6 +218,7 @@ export function buildSevenDayPreview(
     SchedulableSleepFields & {
       project_name: string;
       monitor_count: number;
+      sleep_mode?: ServiceSleepScheduleRecord["sleep_mode"];
     }
   >,
   canceledKeysBySchedule: Map<string, Set<string>>,
@@ -238,6 +239,7 @@ export function buildSevenDayPreview(
         schedule_id: schedule.id,
         schedule_name: schedule.name,
         project_name: schedule.project_name,
+        sleep_mode: schedule.sleep_mode ?? "passive",
         mode: schedule.mode,
         recurrence: schedule.recurrence,
         timezone: schedule.timezone,

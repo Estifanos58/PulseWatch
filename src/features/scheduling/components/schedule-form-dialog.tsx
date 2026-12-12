@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Plus } from "lucide-react";
+import { AlertTriangle, Plus, ServerCog } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +31,7 @@ import {
 } from "@/features/scheduling/actions";
 import {
   SLEEP_DURATION_PRESETS_HOURS,
+  type SleepExecutionMode,
   type SleepRecurrenceType,
   type SleepScheduleMode,
 } from "@/lib/constants/monitoring";
@@ -67,6 +68,37 @@ const COMMON_TIMEZONES = [
   "Australia/Sydney",
 ];
 
+const NON_RENDER_TARGET_SUFFIXES = [
+  ".vercel.app",
+  ".vercel.com",
+  ".netlify.app",
+  ".pages.dev",
+  ".github.io",
+  ".fly.dev",
+  ".up.railway.app",
+];
+
+function isMonitorRenderApiCompatible(monitor: {
+  type: string;
+  display_target: string;
+}): { compatible: boolean; reason: string | null } {
+  const target = monitor.display_target.toLowerCase();
+  if (NON_RENDER_TARGET_SUFFIXES.some((s) => target.includes(s))) {
+    return {
+      compatible: false,
+      reason: "Hosted on a non-Render domain; keep on Passive mode.",
+    };
+  }
+  if (monitor.type === "frontend" && !target.includes(".onrender.com")) {
+    return {
+      compatible: false,
+      reason:
+        "Frontend monitors outside *.onrender.com cannot be linked to Render suspend.",
+    };
+  }
+  return { compatible: true, reason: null };
+}
+
 function minuteToTimeInput(minute: number | null | undefined): string {
   const m =
     minute === null || minute === undefined
@@ -96,6 +128,8 @@ interface ScheduleFormDialogProps {
   mode: "create" | "edit";
   existing?: SleepScheduleWithContext;
   monitorsByProject: SchedulingOverviewData["monitorsByProject"];
+  renderIntegrations: SchedulingOverviewData["renderIntegrations"];
+  renderApiKeyConfigured: boolean;
   coordinatorSettings: SleepCoordinatorSettingsRecord;
   trigger?: React.ReactNode;
 }
@@ -104,6 +138,8 @@ export function ScheduleFormDialog({
   mode,
   existing,
   monitorsByProject,
+  renderIntegrations,
+  renderApiKeyConfigured,
   coordinatorSettings,
   trigger,
 }: ScheduleFormDialogProps) {
@@ -132,6 +168,12 @@ export function ScheduleFormDialog({
 
   const [projectId, setProjectId] = React.useState(
     defaultProject?.project_id ?? ""
+  );
+  const [sleepMode, setSleepMode] = React.useState<SleepExecutionMode>(
+    existing?.sleep_mode ?? "passive"
+  );
+  const [integrationId, setIntegrationId] = React.useState(
+    existing?.deployment_integration_id ?? ""
   );
   const [name, setName] = React.useState(existing?.name ?? "");
   const [scheduleMode, setScheduleMode] = React.useState<SleepScheduleMode>(
@@ -185,13 +227,35 @@ export function ScheduleFormDialog({
     [selectedProject]
   );
 
+  const projectRenderIntegrations = React.useMemo(
+    () =>
+      renderIntegrations.filter(
+        (i) => i.project_id === projectId && i.is_active
+      ),
+    [renderIntegrations, projectId]
+  );
+
+  const isLockedDuringActiveRenderSleep =
+    mode === "edit" &&
+    existing?.sleep_mode === "render_api" &&
+    (existing.lifecycle_state === "sleeping" ||
+      existing.lifecycle_state === "suspending" ||
+      existing.lifecycle_state === "resuming");
+
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       const nextProj = defaultProject;
       const nextProjId = nextProj?.project_id ?? "";
       const nextMonitors = nextProj?.monitors ?? [];
+      const nextRenderList = renderIntegrations.filter(
+        (i) => i.project_id === nextProjId && i.is_active
+      );
 
       setProjectId(nextProjId);
+      setSleepMode(existing?.sleep_mode ?? "passive");
+      setIntegrationId(
+        existing?.deployment_integration_id ?? nextRenderList[0]?.id ?? ""
+      );
       setName(
         existing?.name ??
           (nextProj ? `${nextProj.project_name} Nightly Sleep` : "")
@@ -240,11 +304,41 @@ export function ScheduleFormDialog({
     const nextProj = monitorsByProject.find(
       (p) => p.project_id === nextProjectId
     );
+    const nextRenderList = renderIntegrations.filter(
+      (i) => i.project_id === nextProjectId && i.is_active
+    );
+    setIntegrationId(nextRenderList[0]?.id ?? "");
+
     if (nextProj) {
-      setSelectedMonitorIds(nextProj.monitors.map((m) => m.id));
+      if (sleepMode === "render_api") {
+        setSelectedMonitorIds(
+          nextProj.monitors
+            .filter((m) => isMonitorRenderApiCompatible(m).compatible)
+            .map((m) => m.id)
+        );
+      } else {
+        setSelectedMonitorIds(nextProj.monitors.map((m) => m.id));
+      }
       if (mode === "create") {
         setName(`${nextProj.project_name} Nightly Sleep`);
       }
+    }
+  };
+
+  const handleSleepModeChange = (nextMode: SleepExecutionMode) => {
+    setSleepMode(nextMode);
+    setErrorMessage(null);
+    if (nextMode === "render_api") {
+      if (!integrationId && projectRenderIntegrations[0]) {
+        setIntegrationId(projectRenderIntegrations[0].id);
+      }
+      // Drop incompatible non-Render or frontend monitors automatically when opting into Render API mode
+      setSelectedMonitorIds((prev) =>
+        prev.filter((id) => {
+          const mon = projectMonitors.find((m) => m.id === id);
+          return mon ? isMonitorRenderApiCompatible(mon).compatible : false;
+        })
+      );
     }
   };
 
@@ -271,6 +365,21 @@ export function ScheduleFormDialog({
       return;
     }
 
+    if (sleepMode === "render_api") {
+      if (!renderApiKeyConfigured) {
+        setErrorMessage(
+          "Configure RENDER_API_KEY in server environment variables or select Passive sleep mode."
+        );
+        return;
+      }
+      if (!integrationId) {
+        setErrorMessage(
+          "Select an active Render service integration for Render API mode."
+        );
+        return;
+      }
+    }
+
     const parsedHours = Number(durationHours);
     if (!Number.isFinite(parsedHours) || parsedHours < 0.5 || parsedHours > 24) {
       setErrorMessage("Sleep duration must be between 0.5 and 24 hours.");
@@ -288,7 +397,9 @@ export function ScheduleFormDialog({
     if (recurrence === "one_time") {
       const parsedDate = new Date(oneTimeLocal);
       if (Number.isNaN(parsedDate.getTime())) {
-        setErrorMessage("Enter a valid date and time for the one-time sleep window.");
+        setErrorMessage(
+          "Enter a valid date and time for the one-time sleep window."
+        );
         return;
       }
       oneTimeIso = parsedDate.toISOString();
@@ -296,6 +407,9 @@ export function ScheduleFormDialog({
 
     const payload = {
       project_id: projectId,
+      sleep_mode: sleepMode,
+      deployment_integration_id:
+        sleepMode === "render_api" ? integrationId || null : null,
       name: name.trim(),
       mode: recurrence === "one_time" ? "custom" : scheduleMode,
       recurrence,
@@ -353,9 +467,9 @@ export function ScheduleFormDialog({
               : "Edit Service Sleep Schedule"}
           </DialogTitle>
           <DialogDescription>
-            Stop PulseWatch health checks during idle hours so hosted frontend,
-            backend, or API services can sleep naturally. Works with any hosting
-            provider—no provider keys or OAuth permissions needed.
+            Choose Passive mode to pause health checks cleanly for any hosting
+            provider, or opt in to Render API mode to explicitly suspend and
+            resume a connected Render service.
           </DialogDescription>
         </DialogHeader>
 
@@ -389,10 +503,81 @@ export function ScheduleFormDialog({
               </div>
             ) : null}
 
+            {isLockedDuringActiveRenderSleep ? (
+              <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+                This schedule is currently{" "}
+                <span className="font-semibold">
+                  {existing?.lifecycle_state}
+                </span>{" "}
+                on Render. Trigger Emergency Resume before switching its
+                project, Render integration, or sleep mode.
+              </div>
+            ) : null}
+
+            {/* Sleep Mode Selector */}
+            <div className="space-y-2">
+              <Label>Sleep Execution Mode</Label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  disabled={isLockedDuringActiveRenderSleep}
+                  onClick={() => handleSleepModeChange("passive")}
+                  className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                    sleepMode === "passive"
+                      ? "border-primary bg-primary/8"
+                      : "border-border bg-card hover:bg-muted/40"
+                  }`}
+                >
+                  <p className="text-xs font-semibold text-foreground">
+                    Passive (Check Pause Only)
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground leading-relaxed">
+                    Works on any platform (Render, Vercel, Railway, Fly.io).
+                    Stops checks so idle spin-down occurs naturally.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isLockedDuringActiveRenderSleep}
+                  onClick={() => handleSleepModeChange("render_api")}
+                  className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                    sleepMode === "render_api"
+                      ? "border-primary bg-primary/8"
+                      : "border-border bg-card hover:bg-muted/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                      <ServerCog className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Render API (Real Suspend)</span>
+                    </p>
+                    <span
+                      className={`text-[10px] font-mono ${
+                        renderApiKeyConfigured
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-amber-600 dark:text-amber-400"
+                      }`}
+                    >
+                      {renderApiKeyConfigured ? "KEY SET" : "NO KEY"}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground leading-relaxed">
+                    Explicitly calls Render suspend/resume APIs and verifies
+                    state before warm-up.
+                  </p>
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <Label htmlFor="sleep-project">Project / Service</Label>
-                <Select value={projectId} onValueChange={handleProjectChange}>
+                <Select
+                  value={projectId}
+                  onValueChange={handleProjectChange}
+                  disabled={isLockedDuringActiveRenderSleep}
+                >
                   <SelectTrigger id="sleep-project">
                     <SelectValue placeholder="Select project" />
                   </SelectTrigger>
@@ -419,6 +604,80 @@ export function ScheduleFormDialog({
               </div>
             </div>
 
+            {/* Render Service Selector when Render API Mode is enabled */}
+            {sleepMode === "render_api" ? (
+              <div className="rounded-lg border border-border bg-muted/25 p-3.5 space-y-2.5">
+                {!renderApiKeyConfigured ? (
+                  <div className="flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300">
+                    <AlertTriangle
+                      className="h-4 w-4 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <p className="leading-relaxed">
+                      <code className="font-mono">RENDER_API_KEY</code> is not
+                      configured on the server. Add it to your environment
+                      variables (see{" "}
+                      <Link
+                        href="/setup"
+                        onClick={() => setOpen(false)}
+                        className="underline font-medium"
+                      >
+                        /setup
+                      </Link>
+                      ) or switch to Passive mode.
+                    </p>
+                  </div>
+                ) : null}
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="sleep-render-integration">
+                    Connected Render Service Integration
+                  </Label>
+                  {projectRenderIntegrations.length === 0 ? (
+                    <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
+                      No active Render integration is linked to{" "}
+                      {selectedProject?.project_name ?? "this project"}.{" "}
+                      <Link
+                        href="/deployments"
+                        onClick={() => setOpen(false)}
+                        className="underline font-medium"
+                      >
+                        Connect a Render integration in Deployments
+                      </Link>{" "}
+                      first, or use Passive mode.
+                    </p>
+                  ) : (
+                    <Select
+                      value={integrationId}
+                      onValueChange={setIntegrationId}
+                      disabled={isLockedDuringActiveRenderSleep}
+                    >
+                      <SelectTrigger id="sleep-render-integration">
+                        <SelectValue placeholder="Select Render service" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {projectRenderIntegrations.map((ri) => (
+                          <SelectItem key={ri.id} value={ri.id}>
+                            {ri.display_label} ({ri.default_environment})
+                            {ri.provider_project_name
+                              ? ` · ${ri.provider_project_name}`
+                              : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Only select monitors directly served by this Render service.
+                    Non-Render frontends (such as Vercel sites) are blocked from
+                    Render API suspension. Render Free services also sleep
+                    automatically after 15m idle; API suspend enforces immediate
+                    stop regardless of traffic.
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
             {/* Target Monitors */}
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -429,11 +688,20 @@ export function ScheduleFormDialog({
                       <button
                         type="button"
                         onClick={() =>
-                          setSelectedMonitorIds(projectMonitors.map((m) => m.id))
+                          setSelectedMonitorIds(
+                            sleepMode === "render_api"
+                              ? projectMonitors
+                                  .filter(
+                                    (m) =>
+                                      isMonitorRenderApiCompatible(m).compatible
+                                  )
+                                  .map((m) => m.id)
+                              : projectMonitors.map((m) => m.id)
+                          )
                         }
                         className="text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                       >
-                        Select all
+                        Select compatible
                       </button>
                       <button
                         type="button"
@@ -465,15 +733,25 @@ export function ScheduleFormDialog({
                 <div className="rounded-lg border border-border divide-y divide-border max-h-44 overflow-y-auto bg-background/50">
                   {projectMonitors.map((m) => {
                     const checked = selectedMonitorIds.includes(m.id);
+                    const compat =
+                      sleepMode === "render_api"
+                        ? isMonitorRenderApiCompatible(m)
+                        : { compatible: true, reason: null };
+
                     return (
                       <label
                         key={m.id}
-                        className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs hover:bg-muted/40 cursor-pointer"
+                        className={`flex items-center justify-between gap-3 px-3 py-2.5 text-xs ${
+                          compat.compatible
+                            ? "hover:bg-muted/40 cursor-pointer"
+                            : "opacity-60 cursor-not-allowed bg-muted/20"
+                        }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <input
                             type="checkbox"
                             checked={checked}
+                            disabled={!compat.compatible && !checked}
                             onChange={() => toggleMonitor(m.id)}
                             className="h-3.5 w-3.5 accent-primary rounded shrink-0"
                           />
@@ -489,6 +767,11 @@ export function ScheduleFormDialog({
                             <p className="text-[11px] text-muted-foreground font-mono truncate">
                               {m.display_target}
                             </p>
+                            {!compat.compatible && compat.reason ? (
+                              <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                                {compat.reason}
+                              </p>
+                            ) : null}
                           </div>
                         </div>
                         <span className="text-[11px] text-muted-foreground shrink-0 font-mono">
@@ -646,11 +929,11 @@ export function ScheduleFormDialog({
                   required
                 />
                 <datalist id="schedule-iana-timezones">
-                  {Array.from(new Set([...COMMON_TIMEZONES, detectedBrowserTz])).map(
-                    (tz) => (
-                      <option key={tz} value={tz} />
-                    )
-                  )}
+                  {Array.from(
+                    new Set([...COMMON_TIMEZONES, detectedBrowserTz])
+                  ).map((tz) => (
+                    <option key={tz} value={tz} />
+                  ))}
                 </datalist>
               </div>
             </div>
@@ -756,7 +1039,13 @@ export function ScheduleFormDialog({
               </Button>
               <Button
                 type="submit"
-                disabled={isPending || projectMonitors.length === 0}
+                disabled={
+                  isPending ||
+                  projectMonitors.length === 0 ||
+                  (sleepMode === "render_api" &&
+                    (!renderApiKeyConfigured ||
+                      projectRenderIntegrations.length === 0))
+                }
               >
                 {isPending
                   ? "Saving..."

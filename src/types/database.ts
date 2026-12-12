@@ -12,9 +12,14 @@ import type {
   MonitoringRunStatus,
   NotificationEventType,
   ProjectEnvironment,
+  RenderSuspendState,
+  SleepExecutionMode,
   SleepLifecycleEventType,
   SleepLifecycleState,
   SleepOccurrenceStatus,
+  SleepProviderActionStatus,
+  SleepProviderActionTrigger,
+  SleepProviderActionType,
   SleepRecurrenceType,
   SleepScheduleMode,
 } from "@/lib/constants/monitoring";
@@ -206,6 +211,7 @@ export interface ServiceSleepScheduleRecord {
   deployment_integration_id: string | null;
   project_id: string;
   name: string;
+  sleep_mode?: SleepExecutionMode;
   is_enabled: boolean;
   is_paused: boolean;
   mode: SleepScheduleMode;
@@ -227,6 +233,9 @@ export interface ServiceSleepScheduleRecord {
   warmup_until: string | null;
   emergency_resumed_at: string | null;
   conflict_warning: string | null;
+  last_provider_state?: RenderSuspendState | null;
+  last_provider_sync_at?: string | null;
+  last_provider_error?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -242,6 +251,7 @@ export interface ServiceSleepOccurrenceRecord {
   schedule_id: string;
   deployment_integration_id: string | null;
   project_id: string;
+  sleep_mode?: SleepExecutionMode;
   monitor_ids: string[];
   idempotency_key: string;
   scheduled_start_at: string;
@@ -265,4 +275,31 @@ export interface ServiceSleepLifecycleEventRecord {
   summary: string;
   details: Record<string, unknown>;
   occurred_at: string;
+}
+
+export interface ServiceSleepProviderActionRecord {
+  id: string;
+  schedule_id: string | null;
+  occurrence_id: string | null;
+  deployment_integration_id: string | null;
+  project_id: string;
+  provider: "render";
+  provider_service_id: string;
+  action_type: SleepProviderActionType;
+  trigger_source: SleepProviderActionTrigger;
+  idempotency_key: string;
+  status: SleepProviderActionStatus;
+  attempt_count: number;
+  max_attempts: number;
+  next_attempt_at: string;
+  lease_owner: string | null;
+  lease_expires_at: string | null;
+  last_http_status: number | null;
+  last_provider_state: RenderSuspendState | null;
+  last_suspenders: string[];
+  last_error: string | null;
+  accepted_at: string | null;
+  confirmed_at: string | null;
+  created_at: string;
+  updated_at: string;
 }

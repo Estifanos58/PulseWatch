@@ -90,6 +90,9 @@ export type ProjectEnvironment = (typeof PROJECT_ENVIRONMENTS)[number];
 export const MAINTENANCE_SCOPES = ["project", "monitors"] as const;
 export type MaintenanceScope = (typeof MAINTENANCE_SCOPES)[number];
 
+export const SLEEP_MODES = ["passive", "render_api"] as const;
+export type SleepExecutionMode = (typeof SLEEP_MODES)[number];
+
 export const SLEEP_SCHEDULE_MODES = ["automatic", "custom"] as const;
 export type SleepScheduleMode = (typeof SLEEP_SCHEDULE_MODES)[number];
 
@@ -103,7 +106,9 @@ export type SleepRecurrenceType = (typeof SLEEP_RECURRENCE_TYPES)[number];
 
 export const SLEEP_LIFECYCLE_STATES = [
   "active",
+  "suspending",
   "sleeping",
+  "resuming",
   "warming_up",
   "paused",
   "disabled",
@@ -112,7 +117,9 @@ export type SleepLifecycleState = (typeof SLEEP_LIFECYCLE_STATES)[number];
 
 export const SLEEP_OCCURRENCE_STATUSES = [
   "scheduled",
+  "suspending",
   "sleeping",
+  "resuming",
   "warming_up",
   "completed",
   "canceled",
@@ -133,9 +140,52 @@ export const SLEEP_LIFECYCLE_EVENT_TYPES = [
   "schedule_resumed",
   "window_canceled",
   "caught_up_missed_cron",
+  "provider_suspend_requested",
+  "provider_suspend_confirmed",
+  "provider_suspend_failed",
+  "provider_resume_requested",
+  "provider_resume_confirmed",
+  "provider_resume_failed",
+  "provider_state_reconciled",
 ] as const;
 export type SleepLifecycleEventType =
   (typeof SLEEP_LIFECYCLE_EVENT_TYPES)[number];
+
+export const SLEEP_PROVIDER_ACTION_TYPES = ["suspend", "resume"] as const;
+export type SleepProviderActionType =
+  (typeof SLEEP_PROVIDER_ACTION_TYPES)[number];
+
+export const SLEEP_PROVIDER_ACTION_STATUSES = [
+  "pending",
+  "processing",
+  "awaiting_confirmation",
+  "succeeded",
+  "failed",
+  "canceled",
+] as const;
+export type SleepProviderActionStatus =
+  (typeof SLEEP_PROVIDER_ACTION_STATUSES)[number];
+
+export const SLEEP_PROVIDER_ACTION_TRIGGERS = [
+  "cron_start",
+  "cron_end",
+  "emergency_resume",
+  "schedule_paused",
+  "schedule_disabled",
+  "schedule_deleted",
+  "window_canceled",
+  "manual_retry",
+  "reconciliation",
+] as const;
+export type SleepProviderActionTrigger =
+  (typeof SLEEP_PROVIDER_ACTION_TRIGGERS)[number];
+
+export const RENDER_SUSPEND_STATES = [
+  "suspended",
+  "not_suspended",
+  "unknown",
+] as const;
+export type RenderSuspendState = (typeof RENDER_SUSPEND_STATES)[number];
 
 export const SLEEP_DURATION_PRESETS_HOURS = [2, 4, 6, 8, 10, 12] as const;
 
@@ -152,6 +202,10 @@ export const SLEEP_DEFAULTS = {
   MIN_WARMUP_GRACE_SECONDS: 30,
   MAX_WARMUP_GRACE_SECONDS: 1800,
   PREVIEW_DAYS: 7,
+  PROVIDER_ACTION_MAX_ATTEMPTS: 8,
+  PROVIDER_ACTION_LEASE_TTL_SECONDS: 45,
+  PROVIDER_CONFIRM_POLL_SECONDS: 20,
+  PROVIDER_STUCK_TRANSITION_MINUTES: 15,
 } as const;
 
 export const MONITORING_DEFAULTS = {

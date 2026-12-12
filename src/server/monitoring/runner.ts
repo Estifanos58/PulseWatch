@@ -359,12 +359,14 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
       throw new Error(`Failed to record monitoring run start: ${runInsertError.message}`);
     }
 
-    // 2.5 Reconcile scheduled service sleep windows (enter sleep, advance sleeping
-    //     monitors' next_check_at so batches aren't starved, wake due services into warmup)
+    // 2.5 Reconcile scheduled service sleep windows & Render suspend/resume queue
+    //     (enter sleep/suspend, advance sleeping monitors' next_check_at so batches
+    //     aren't starved, process provider confirmations, wake due services into warmup)
     const sleepResult = await processServiceSleepLifecycle({
       admin,
       runId,
       nowMs: Date.now(),
+      budgetDeadlineMs: Date.now() + Math.floor(MONITORING_DEFAULTS.RUN_BUDGET_MS * 0.4),
     });
 
     // 3. Select due active monitors belonging to non-archived projects
@@ -384,7 +386,7 @@ export async function runScheduledMonitoringCycle(): Promise<ScheduledRunSummary
 
     const dueMonitors = (
       (rawMonitors ?? []) as unknown as DueMonitorWithProject[]
-    ).filter((m) => !sleepResult.sleepingMonitorIds.has(m.id));
+    ).filter((m) => !sleepResult.pausedCheckMonitorIds.has(m.id));
     monitorsDue = dueMonitors.length;
 
     // 4. Process due monitors with controlled concurrency, per-monitor leases,

@@ -43,10 +43,13 @@ export function aggregateProjectStatus(
   }
 
   const awakeMonitors = activeMonitors.filter(
-    (m) => m.sleep_state !== "sleeping"
+    (m) =>
+      m.sleep_state !== "sleeping" &&
+      m.sleep_state !== "suspending" &&
+      m.sleep_state !== "resuming"
   );
   if (awakeMonitors.length === 0) {
-    // All active monitors are intentionally paused for scheduled sleep
+    // All active monitors are intentionally paused/transitioning for scheduled sleep
     return "unknown";
   }
 

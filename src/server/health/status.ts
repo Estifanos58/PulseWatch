@@ -319,7 +319,11 @@ export async function getOperationalHealthSummary(): Promise<OperationalHealthSu
       admin
         .from("service_sleep_schedule_monitors")
         .select("monitor_id, service_sleep_schedules!inner(lifecycle_state)")
-        .eq("service_sleep_schedules.lifecycle_state", "sleeping"),
+        .in("service_sleep_schedules.lifecycle_state", [
+          "sleeping",
+          "suspending",
+          "resuming",
+        ]),
     ]);
 
     const sleepingIds = new Set<string>(

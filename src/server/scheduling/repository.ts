@@ -1,17 +1,21 @@
 import "server-only";
 import { SLEEP_DEFAULTS } from "@/lib/constants/monitoring";
+import { formatSafeDisplayTarget } from "@/lib/formatting";
 import { createSupabaseServiceClient } from "@/server/db/supabase-server";
+import { getRenderApiKey } from "@/server/env";
 import { detectScheduleConflicts } from "@/server/scheduling/coordinator";
+import { isMissingProviderQueueSchemaError } from "@/server/scheduling/provider-actions";
 import {
   buildSevenDayPreview,
   getCurrentOrNextWindowForSchedule,
 } from "@/server/scheduling/recurrence";
-import { formatSafeDisplayTarget } from "@/lib/formatting";
 import type {
+  DeploymentIntegrationRecord,
   MonitorRecord,
   ProjectRecord,
   ServiceSleepLifecycleEventRecord,
   ServiceSleepOccurrenceRecord,
+  ServiceSleepProviderActionRecord,
   ServiceSleepScheduleMonitorRecord,
   ServiceSleepScheduleRecord,
   SleepCoordinatorSettingsRecord,
@@ -21,6 +25,7 @@ import type {
   SchedulingOverviewData,
   SleepLifecycleEventWithContext,
   SleepOccurrenceWithContext,
+  SleepProviderActionWithContext,
   SleepScheduleWithContext,
 } from "@/types/domain";
 
@@ -46,9 +51,10 @@ function isMissingSleepSchemaError(
 }
 
 /**
- * Loads active sleep / warm-up / scheduled overlay metadata per monitor ID so
- * dashboard, project detail, monitor detail, and public status views accurately
- * distinguish intentional scheduled sleep from outages or stale monitoring.
+ * Loads active sleep / provider transition / warm-up / scheduled overlay metadata
+ * per monitor ID so dashboard, project detail, monitor detail, and public status
+ * views accurately distinguish intentional scheduled sleep and Render API
+ * suspension/resumption from outages or stale monitoring.
  */
 export async function loadMonitorSleepContextMap(
   nowMs: number = Date.now()
@@ -105,7 +111,9 @@ export async function loadMonitorSleepContextMap(
   }
 
   const priority: Record<MonitorSleepOverlayState, number> = {
-    sleeping: 3,
+    sleeping: 5,
+    resuming: 4,
+    suspending: 3,
     warming_up: 2,
     scheduled: 1,
     none: 0,
@@ -113,11 +121,15 @@ export async function loadMonitorSleepContextMap(
 
   for (const link of (linksRes.data ?? []) as ServiceSleepScheduleMonitorRecord[]) {
     const s = scheduleById.get(link.schedule_id);
-    if (!s || s.is_paused) continue;
+    if (!s || (s.is_paused && s.lifecycle_state !== "resuming")) continue;
 
     let overlay: MonitorSleepOverlayState = "scheduled";
     if (s.lifecycle_state === "sleeping") {
       overlay = "sleeping";
+    } else if (s.lifecycle_state === "resuming") {
+      overlay = "resuming";
+    } else if (s.lifecycle_state === "suspending") {
+      overlay = "suspending";
     } else if (
       s.lifecycle_state === "warming_up" &&
       s.warmup_until &&
@@ -132,7 +144,10 @@ export async function loadMonitorSleepContextMap(
         sleep_state: overlay,
         sleep_schedule_id: s.id,
         sleep_schedule_name: s.name,
-        sleep_resume_at: overlay === "sleeping" ? s.next_resume_at : null,
+        sleep_resume_at:
+          overlay === "sleeping" || overlay === "suspending" || overlay === "resuming"
+            ? s.next_resume_at
+            : null,
         warmup_until: overlay === "warming_up" ? s.warmup_until : null,
       });
     }
@@ -155,14 +170,16 @@ export function getDefaultCoordinatorSettings(): SleepCoordinatorSettingsRecord 
 
 /**
  * Loads complete Service Scheduling workspace data: global coordinator settings,
- * configured service sleep schedules, 7-day timeline preview, conflict warnings,
- * occurrence logs, lifecycle audit history, and project/monitor targets.
+ * Render integration targets, configured sleep schedules, Render provider action
+ * queue & status, 7-day timeline preview, conflict warnings, occurrence logs,
+ * lifecycle audit history, and project/monitor targets.
  */
 export async function getSchedulingOverviewData(): Promise<SchedulingOverviewData> {
   const admin = createSupabaseServiceClient();
   const nowMs = Date.now();
   const sevenDaysAgoIso = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
   const lookaheadEndMs = nowMs + 7 * 24 * 60 * 60 * 1000;
+  const renderApiKeyConfigured = Boolean(getRenderApiKey());
 
   const [
     settingsRes,
@@ -172,6 +189,8 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
     eventsRes,
     projectsRes,
     monitorsRes,
+    integrationsRes,
+    providerActionsRes,
   ] = await Promise.all([
     admin
       .from("sleep_coordinator_settings")
@@ -182,9 +201,7 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
       .from("service_sleep_schedules")
       .select("*")
       .order("created_at", { ascending: true }),
-    admin
-      .from("service_sleep_schedule_monitors")
-      .select("*"),
+    admin.from("service_sleep_schedule_monitors").select("*"),
     admin
       .from("service_sleep_occurrences")
       .select("*")
@@ -205,6 +222,16 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
       .from("monitors")
       .select("*")
       .order("created_at", { ascending: true }),
+    admin
+      .from("deployment_integrations")
+      .select("*")
+      .eq("provider", "render")
+      .order("created_at", { ascending: true }),
+    admin
+      .from("service_sleep_provider_actions")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(80),
   ]);
 
   const migrationMissing =
@@ -214,11 +241,31 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
     isMissingSleepSchemaError(occurrencesRes.error) ||
     isMissingSleepSchemaError(eventsRes.error);
 
+  const providerMigrationRequired =
+    !migrationMissing && isMissingProviderQueueSchemaError(providerActionsRes.error);
+
   const projects = (projectsRes.data ?? []) as ProjectRecord[];
   const projectMap = new Map(projects.map((p) => [p.id, p]));
 
   const monitors = (monitorsRes.data ?? []) as MonitorRecord[];
   const monitorMap = new Map(monitors.map((m) => [m.id, m]));
+
+  const rawRenderIntegrations = (integrationsRes.data ??
+    []) as DeploymentIntegrationRecord[];
+  const renderIntegrationMap = new Map(
+    rawRenderIntegrations.map((i) => [i.id, i])
+  );
+
+  const renderIntegrations = rawRenderIntegrations.map((i) => ({
+    id: i.id,
+    project_id: i.project_id,
+    project_name: projectMap.get(i.project_id)?.name ?? "Unknown Project",
+    display_label: i.display_label,
+    provider_service_id: i.provider_project_id,
+    provider_project_name: i.provider_project_name,
+    default_environment: i.default_environment,
+    is_active: i.is_active,
+  }));
 
   const monitorsByProject = projects.map((p) => ({
     project_id: p.id,
@@ -241,31 +288,51 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
   if (migrationMissing) {
     return {
       coordinatorSettings: defaultSettings,
+      renderApiKeyConfigured,
+      renderIntegrations,
       schedules: [],
       previewOccurrences: [],
       conflictWarnings: [],
       recentOccurrences: [],
+      providerActions: [],
       lifecycleEvents: [],
       monitorsByProject,
       stats: {
         totalSchedules: 0,
         enabledSchedules: 0,
         sleepingNow: 0,
+        transitioningNow: 0,
         warmingUpNow: 0,
+        pendingProviderActions: 0,
+        failedProviderActions: 0,
         conflictsCount: 0,
         suppressedChecks7d: 0,
       },
       migrationRequired: true,
+      providerMigrationRequired: false,
     };
   }
 
   const coordinatorSettings =
-    (settingsRes.data as SleepCoordinatorSettingsRecord | null) ??
-    defaultSettings;
+    (settingsRes.data as SleepCoordinatorSettingsRecord | null) ?? defaultSettings;
   const rawSchedules = (schedulesRes.data ?? []) as ServiceSleepScheduleRecord[];
   const rawLinks = (linksRes.data ?? []) as ServiceSleepScheduleMonitorRecord[];
-  const rawOccurrences = (occurrencesRes.data ?? []) as ServiceSleepOccurrenceRecord[];
+  const rawOccurrences = (occurrencesRes.data ??
+    []) as ServiceSleepOccurrenceRecord[];
   const rawEvents = (eventsRes.data ?? []) as ServiceSleepLifecycleEventRecord[];
+  const rawProviderActions = providerMigrationRequired
+    ? []
+    : ((providerActionsRes.data ?? []) as ServiceSleepProviderActionRecord[]);
+
+  const latestActionBySchedule = new Map<
+    string,
+    ServiceSleepProviderActionRecord
+  >();
+  for (const act of rawProviderActions) {
+    if (act.schedule_id && !latestActionBySchedule.has(act.schedule_id)) {
+      latestActionBySchedule.set(act.schedule_id, act);
+    }
+  }
 
   const monitorIdsBySchedule = new Map<string, string[]>();
   for (const link of rawLinks) {
@@ -313,16 +380,32 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
       canceledKeys
     );
 
+    const linkedIntegration = s.deployment_integration_id
+      ? renderIntegrationMap.get(s.deployment_integration_id)
+      : undefined;
+
     return {
       ...s,
+      sleep_mode: s.sleep_mode ?? "passive",
       next_sleep_at: s.next_sleep_at ?? nextWindow?.startsAtIso ?? null,
       next_resume_at:
-        s.lifecycle_state === "sleeping"
+        s.lifecycle_state === "sleeping" || s.lifecycle_state === "suspending"
           ? (s.next_resume_at ?? currentWindow?.endsAtIso ?? null)
           : s.next_resume_at,
       project_name: project?.name ?? "Unknown Project",
       project_slug: project?.slug ?? "unknown",
       project_environment: project?.environment ?? "production",
+      render_integration: linkedIntegration
+        ? {
+            id: linkedIntegration.id,
+            display_label: linkedIntegration.display_label,
+            provider_project_name: linkedIntegration.provider_project_name,
+            provider_service_id: linkedIntegration.provider_project_id,
+            default_environment: linkedIntegration.default_environment,
+            is_active: linkedIntegration.is_active,
+          }
+        : null,
+      latest_provider_action: latestActionBySchedule.get(s.id) ?? null,
       monitor_ids: mIds,
       monitors: mList,
     };
@@ -352,6 +435,22 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
       };
     });
 
+  const providerActions: SleepProviderActionWithContext[] = rawProviderActions
+    .slice(0, 60)
+    .map((act) => {
+      const s = act.schedule_id ? scheduleById.get(act.schedule_id) : undefined;
+      const p = projectMap.get(act.project_id);
+      const di = act.deployment_integration_id
+        ? renderIntegrationMap.get(act.deployment_integration_id)
+        : undefined;
+      return {
+        ...act,
+        schedule_name: s?.name ?? "Removed Schedule",
+        project_name: s?.project_name ?? p?.name ?? "Project",
+        integration_label: di?.display_label ?? null,
+      };
+    });
+
   const lifecycleEvents: SleepLifecycleEventWithContext[] = rawEvents.map(
     (ev) => {
       const s = ev.schedule_id ? scheduleById.get(ev.schedule_id) : undefined;
@@ -370,20 +469,38 @@ export async function getSchedulingOverviewData(): Promise<SchedulingOverviewDat
 
   return {
     coordinatorSettings,
+    renderApiKeyConfigured,
+    renderIntegrations,
     schedules,
     previewOccurrences,
     conflictWarnings,
     recentOccurrences,
+    providerActions,
     lifecycleEvents,
     monitorsByProject,
     stats: {
       totalSchedules: schedules.length,
-      enabledSchedules: schedules.filter((s) => s.is_enabled && !s.is_paused).length,
-      sleepingNow: schedules.filter((s) => s.lifecycle_state === "sleeping").length,
-      warmingUpNow: schedules.filter((s) => s.lifecycle_state === "warming_up").length,
+      enabledSchedules: schedules.filter((s) => s.is_enabled && !s.is_paused)
+        .length,
+      sleepingNow: schedules.filter((s) => s.lifecycle_state === "sleeping")
+        .length,
+      transitioningNow: schedules.filter(
+        (s) =>
+          s.lifecycle_state === "suspending" ||
+          s.lifecycle_state === "resuming"
+      ).length,
+      warmingUpNow: schedules.filter((s) => s.lifecycle_state === "warming_up")
+        .length,
+      pendingProviderActions: rawProviderActions.filter(
+        (a) => a.status === "pending" || a.status === "awaiting_confirmation"
+      ).length,
+      failedProviderActions: rawProviderActions.filter(
+        (a) => a.status === "failed"
+      ).length,
       conflictsCount: conflictWarnings.length,
       suppressedChecks7d,
     },
     migrationRequired: false,
+    providerMigrationRequired,
   };
 }

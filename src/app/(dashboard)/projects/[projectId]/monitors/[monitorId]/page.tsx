@@ -100,7 +100,7 @@ export default async function MonitorDetailPage({
         </div>
       </header>
 
-      {/* Active Scheduled Service Sleep or Warm-up Banner */}
+      {/* Active Scheduled Service Sleep, Provider Transition, or Warm-up Banner */}
       {monitor.sleep_state === "sleeping" ? (
         <div
           role="status"
@@ -120,8 +120,58 @@ export default async function MonitorDetailPage({
                   mode="full"
                   className="font-mono font-medium"
                 />{" "}
-                so idle services can sleep without triggering false outage
-                alerts.
+                so idle services can remain asleep without triggering false
+                outage alerts.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/scheduling"
+            className="font-medium underline shrink-0 whitespace-nowrap"
+          >
+            Manage Schedule
+          </Link>
+        </div>
+      ) : monitor.sleep_state === "suspending" ? (
+        <div
+          role="status"
+          className="rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-5 py-4 flex items-start justify-between gap-4 text-xs text-indigo-800 dark:text-indigo-200"
+        >
+          <div className="flex items-start gap-3">
+            <Moon className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                Suspending Service via Render API (
+                {monitor.sleep_schedule_name ?? "Sleep Window"})
+              </p>
+              <p className="mt-1 opacity-90 leading-relaxed">
+                Health checks are paused while PulseWatch verifies Render
+                suspension completion.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/scheduling"
+            className="font-medium underline shrink-0 whitespace-nowrap"
+          >
+            Manage Schedule
+          </Link>
+        </div>
+      ) : monitor.sleep_state === "resuming" ? (
+        <div
+          role="status"
+          className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-5 py-4 flex items-start justify-between gap-4 text-xs text-sky-800 dark:text-sky-200"
+        >
+          <div className="flex items-start gap-3">
+            <Sunrise className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                Resuming Service via Render API (
+                {monitor.sleep_schedule_name ?? "Wake Transition"})
+              </p>
+              <p className="mt-1 opacity-90 leading-relaxed">
+                Waiting for Render to confirm the service is active before
+                starting the warm-up grace window and health checks.
               </p>
             </div>
           </div>
@@ -168,7 +218,9 @@ export default async function MonitorDetailPage({
       {/* Explicit Stale Data Warning */}
       {monitor.is_stale &&
       monitor.is_active &&
-      monitor.sleep_state !== "sleeping" ? (
+      monitor.sleep_state !== "sleeping" &&
+      monitor.sleep_state !== "suspending" &&
+      monitor.sleep_state !== "resuming" ? (
         <div
           role="status"
           className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-5 py-4 flex items-start gap-3 text-xs text-amber-800 dark:text-amber-300"

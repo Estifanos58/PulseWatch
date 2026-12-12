@@ -25,6 +25,7 @@ export interface EnvReadiness {
   isReadyForProduction: boolean;
   isReadyForCron: boolean;
   isReadyForEmail: boolean;
+  renderApiConfigured: boolean;
 }
 
 let legacyKeyWarned = false;
@@ -36,6 +37,7 @@ function readEnv(name: string): string | undefined {
     value.startsWith("your-") ||
     value.startsWith("replace-with-") ||
     value.startsWith("re_replace_") ||
+    value.startsWith("rnd_replace_") ||
     value === "MY_APP_URL"
   ) {
     return undefined;
@@ -147,6 +149,9 @@ export function getEnvReadiness(): EnvReadiness {
   const isReadyForProduction =
     isReadyForDashboard && missingProductionVars.length === 0;
 
+  const renderApiKey = readEnv("RENDER_API_KEY");
+  const renderApiConfigured = Boolean(renderApiKey);
+
   return {
     isProduction,
     schedulingEnabled,
@@ -166,6 +171,7 @@ export function getEnvReadiness(): EnvReadiness {
     isReadyForProduction,
     isReadyForCron: supabaseServiceConfigured && cronSecretConfigured,
     isReadyForEmail: resendConfigured && alertRecipientConfigured,
+    renderApiConfigured,
   };
 }
 
@@ -218,6 +224,10 @@ export function getResendConfig(): {
   const fromEmail = readEnv("ALERT_FROM_EMAIL");
   if (!apiKey || !fromEmail) return null;
   return { apiKey, fromEmail };
+}
+
+export function getRenderApiKey(): string | undefined {
+  return readEnv("RENDER_API_KEY");
 }
 
 export function getAppBaseUrl(): string {

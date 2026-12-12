@@ -1,9 +1,20 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { SLEEP_DEFAULTS, type SleepLifecycleState } from "@/lib/constants/monitoring";
+import {
+  SLEEP_DEFAULTS,
+  type SleepLifecycleState,
+  type SleepProviderActionTrigger,
+} from "@/lib/constants/monitoring";
+import {
+  enqueueSleepProviderAction,
+  processDueProviderActions,
+  resolveRenderIntegrationForSchedule,
+} from "@/server/scheduling/provider-actions";
+import type { RenderApiClient } from "@/server/scheduling/render-api";
 import { logStructured, sanitizeErrorMessage } from "@/server/security/sanitize";
 import type {
   MonitorRecord,
   ServiceSleepOccurrenceRecord,
+  ServiceSleepProviderActionRecord,
   ServiceSleepScheduleMonitorRecord,
   ServiceSleepScheduleRecord,
   SleepCoordinatorSettingsRecord,
@@ -22,12 +33,16 @@ export interface PureLifecycleAction {
     | "finish_warmup"
     | "end_sleep_to_warmup"
     | "end_sleep_to_active"
+    | "start_provider_resume"
+    | "abort_suspending"
     | "enter_sleep"
+    | "start_provider_suspend"
     | "skip_conflict"
     | "refresh_next_sleep";
   scheduleId: string;
   scheduleName: string;
   occurrenceId?: string | null;
+  triggerSource?: SleepProviderActionTrigger;
   window?: ComputedOccurrenceWindow;
   warmupUntilIso?: string;
   nextSleepAtIso?: string | null;
@@ -37,7 +52,11 @@ export interface PureLifecycleAction {
 export interface PureLifecyclePlan {
   actions: PureLifecycleAction[];
   sleepingScheduleIds: Set<string>;
+  suspendingScheduleIds: Set<string>;
+  resumingScheduleIds: Set<string>;
   sleepingMonitorIds: Set<string>;
+  suspendingMonitorIds: Set<string>;
+  resumingMonitorIds: Set<string>;
   warmingMonitorIds: Set<string>;
   monitorsToWakeIds: Set<string>;
   nextResumeAtBySchedule: Map<string, string>;
@@ -50,10 +69,18 @@ const NON_REENTRANT_OCCURRENCE_STATUSES = new Set([
   "completed",
 ]);
 
+function isRenderApiSchedule(schedule: ServiceSleepScheduleRecord): boolean {
+  return (
+    schedule.sleep_mode === "render_api" &&
+    Boolean(schedule.deployment_integration_id)
+  );
+}
+
 /**
- * Pure, deterministic planner deciding all sleep/warm-up lifecycle transitions
- * for a given tick (`nowMs`) respecting `maxConcurrentSleeping`, missed cron
- * windows, paused/disabled clean exits, and warm-up grace deadlines.
+ * Pure, deterministic planner deciding all sleep, Render suspend/resume,
+ * and warm-up lifecycle transitions for a given tick (`nowMs`) respecting
+ * `maxConcurrentSleeping`, missed cron windows, paused/disabled clean exits,
+ * and warm-up grace deadlines.
  */
 export function planLifecycleStep(params: {
   schedules: PureLifecycleScheduleInput[];
@@ -66,7 +93,6 @@ export function planLifecycleStep(params: {
 }): PureLifecyclePlan {
   const { schedules, occurrences, nowMs } = params;
   const maxConcurrent = Math.max(1, params.maxConcurrentSleeping);
-  const nowIso = new Date(nowMs).toISOString();
 
   const nonReentrantKeysBySchedule = new Map<string, Set<string>>();
   for (const occ of occurrences) {
@@ -121,9 +147,42 @@ export function planLifecycleStep(params: {
     }
   }
 
-  // Phase 2: Transition sleeping schedules whose scheduled resume time arrived
-  // (or which were disabled/paused) into warming_up or straight to active if cron
-  // caught up after the warm-up deadline.
+  // Phase 2A: Handle `suspending` schedules whose window expired or schedule
+  // was disabled/paused before Render confirmed suspension
+  for (const schedule of schedules) {
+    if (nextStates.get(schedule.id) !== "suspending") continue;
+
+    const resumeAtMs = schedule.next_resume_at
+      ? Date.parse(schedule.next_resume_at)
+      : 0;
+    const shouldAbortSuspend =
+      !schedule.is_enabled ||
+      schedule.is_paused ||
+      !schedule.next_resume_at ||
+      Number.isNaN(resumeAtMs) ||
+      nowMs >= resumeAtMs;
+
+    if (shouldAbortSuspend) {
+      const triggerSource: SleepProviderActionTrigger = !schedule.is_enabled
+        ? "schedule_disabled"
+        : schedule.is_paused
+          ? "schedule_paused"
+          : "cron_end";
+      actions.push({
+        type: "abort_suspending",
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        occurrenceId: schedule.current_occurrence_id,
+        triggerSource,
+      });
+      nextStates.set(schedule.id, "resuming");
+      nextResumeAtBySchedule.delete(schedule.id);
+    }
+  }
+
+  // Phase 2B: Transition sleeping schedules whose scheduled resume time arrived
+  // (or which were disabled/paused). Render API schedules transition through
+  // `resuming` and wait for Render confirmation before entering `warming_up`.
   for (const schedule of schedules) {
     if (nextStates.get(schedule.id) !== "sleeping") continue;
 
@@ -141,9 +200,37 @@ export function planLifecycleStep(params: {
       continue;
     }
 
+    const { nextWindow } = getCurrentOrNextWindowForSchedule(
+      schedule,
+      nowMs,
+      nonReentrantKeysBySchedule.get(schedule.id)
+    );
+
+    if (isRenderApiSchedule(schedule)) {
+      const triggerSource: SleepProviderActionTrigger = !schedule.is_enabled
+        ? "schedule_disabled"
+        : schedule.is_paused
+          ? "schedule_paused"
+          : "cron_end";
+      actions.push({
+        type: "start_provider_resume",
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        occurrenceId: schedule.current_occurrence_id,
+        triggerSource,
+        nextSleepAtIso: nextWindow?.startsAtIso ?? null,
+      });
+      nextStates.set(schedule.id, "resuming");
+      nextResumeAtBySchedule.delete(schedule.id);
+      continue;
+    }
+
     const graceMs = Math.max(30, schedule.warmup_grace_seconds) * 1000;
     const effectiveEndMs =
-      !schedule.is_enabled || schedule.is_paused || Number.isNaN(resumeAtMs) || resumeAtMs <= 0
+      !schedule.is_enabled ||
+      schedule.is_paused ||
+      Number.isNaN(resumeAtMs) ||
+      resumeAtMs <= 0
         ? nowMs
         : resumeAtMs;
     const warmupUntilMs = effectiveEndMs + graceMs;
@@ -152,12 +239,6 @@ export function planLifecycleStep(params: {
     for (const mid of schedule.monitor_ids) {
       monitorsToWakeIds.add(mid);
     }
-
-    const { nextWindow } = getCurrentOrNextWindowForSchedule(
-      schedule,
-      nowMs,
-      nonReentrantKeysBySchedule.get(schedule.id)
-    );
 
     if (!schedule.is_enabled || schedule.is_paused || nowMs >= warmupUntilMs) {
       actions.push({
@@ -184,10 +265,12 @@ export function planLifecycleStep(params: {
     }
   }
 
-  // Count how many schedules remain sleeping right now
+  // Count schedules currently sleeping or actively suspending
   let activeSleepingCount = 0;
   for (const state of nextStates.values()) {
-    if (state === "sleeping") activeSleepingCount += 1;
+    if (state === "sleeping" || state === "suspending") {
+      activeSleepingCount += 1;
+    }
   }
 
   // Phase 3: Evaluate enabled, unpaused active schedules to enter due sleep windows
@@ -208,7 +291,6 @@ export function planLifecycleStep(params: {
     candidateEntries.push({ schedule, currentWindow, nextWindow });
   }
 
-  // Deterministic ordering: earlier scheduled start time enters sleep first
   candidateEntries.sort((a, b) => {
     const as = a.currentWindow?.startsAtMs ?? Number.MAX_SAFE_INTEGER;
     const bs = b.currentWindow?.startsAtMs ?? Number.MAX_SAFE_INTEGER;
@@ -221,14 +303,25 @@ export function planLifecycleStep(params: {
 
     if (currentWindow && schedule.is_enabled && !schedule.is_paused) {
       if (activeSleepingCount < maxConcurrent) {
-        actions.push({
-          type: "enter_sleep",
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          window: currentWindow,
-          nextSleepAtIso: nextWindow?.startsAtIso ?? null,
-        });
-        nextStates.set(schedule.id, "sleeping");
+        if (isRenderApiSchedule(schedule)) {
+          actions.push({
+            type: "start_provider_suspend",
+            scheduleId: schedule.id,
+            scheduleName: schedule.name,
+            window: currentWindow,
+            nextSleepAtIso: nextWindow?.startsAtIso ?? null,
+          });
+          nextStates.set(schedule.id, "suspending");
+        } else {
+          actions.push({
+            type: "enter_sleep",
+            scheduleId: schedule.id,
+            scheduleName: schedule.name,
+            window: currentWindow,
+            nextSleepAtIso: nextWindow?.startsAtIso ?? null,
+          });
+          nextStates.set(schedule.id, "sleeping");
+        }
         nextResumeAtBySchedule.set(schedule.id, currentWindow.endsAtIso);
         activeSleepingCount += 1;
       } else {
@@ -244,7 +337,6 @@ export function planLifecycleStep(params: {
       continue;
     }
 
-    // Refresh stale `next_sleep_at` pointer when schedule stays active
     const desiredNextIso = nextWindow?.startsAtIso ?? null;
     const currentNextMs = schedule.next_sleep_at
       ? Date.parse(schedule.next_sleep_at)
@@ -252,7 +344,9 @@ export function planLifecycleStep(params: {
     const desiredNextMs = desiredNextIso ? Date.parse(desiredNextIso) : null;
     const needsRefresh =
       (schedule.next_sleep_at ?? null) !== desiredNextIso ||
-      (currentNextMs !== null && currentNextMs <= nowMs && desiredNextMs !== currentNextMs);
+      (currentNextMs !== null &&
+        currentNextMs <= nowMs &&
+        desiredNextMs !== currentNextMs);
 
     if (needsRefresh && !actions.some((a) => a.scheduleId === schedule.id)) {
       actions.push({
@@ -265,7 +359,11 @@ export function planLifecycleStep(params: {
   }
 
   const sleepingScheduleIds = new Set<string>();
+  const suspendingScheduleIds = new Set<string>();
+  const resumingScheduleIds = new Set<string>();
   const sleepingMonitorIds = new Set<string>();
+  const suspendingMonitorIds = new Set<string>();
+  const resumingMonitorIds = new Set<string>();
   const warmingMonitorIds = new Set<string>();
 
   for (const schedule of schedules) {
@@ -275,20 +373,37 @@ export function planLifecycleStep(params: {
       for (const mid of schedule.monitor_ids) {
         sleepingMonitorIds.add(mid);
       }
+    } else if (finalState === "suspending") {
+      suspendingScheduleIds.add(schedule.id);
+      for (const mid of schedule.monitor_ids) {
+        suspendingMonitorIds.add(mid);
+      }
+    } else if (finalState === "resuming") {
+      resumingScheduleIds.add(schedule.id);
+      for (const mid of schedule.monitor_ids) {
+        resumingMonitorIds.add(mid);
+      }
     } else if (finalState === "warming_up") {
       for (const mid of schedule.monitor_ids) {
-        if (!sleepingMonitorIds.has(mid)) {
+        if (
+          !sleepingMonitorIds.has(mid) &&
+          !suspendingMonitorIds.has(mid) &&
+          !resumingMonitorIds.has(mid)
+        ) {
           warmingMonitorIds.add(mid);
         }
       }
     }
   }
 
-  void nowIso;
   return {
     actions,
     sleepingScheduleIds,
+    suspendingScheduleIds,
+    resumingScheduleIds,
     sleepingMonitorIds,
+    suspendingMonitorIds,
+    resumingMonitorIds,
     warmingMonitorIds,
     monitorsToWakeIds,
     nextResumeAtBySchedule,
@@ -297,13 +412,19 @@ export function planLifecycleStep(params: {
 
 export interface ProcessSleepLifecycleResult {
   sleepingMonitorIds: Set<string>;
+  suspendingMonitorIds: Set<string>;
+  resumingMonitorIds: Set<string>;
   warmingMonitorIds: Set<string>;
+  pausedCheckMonitorIds: Set<string>;
   transitionsApplied: number;
   conflictsSkipped: number;
   suppressedMonitorsCount: number;
+  providerActionsProcessed: number;
 }
 
-function isMissingSleepSchemaError(error: { code?: string; message?: string } | null | undefined): boolean {
+function isMissingSleepSchemaError(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
   if (!error) return false;
   return (
     error.code === "42P01" ||
@@ -315,15 +436,125 @@ function isMissingSleepSchemaError(error: { code?: string; message?: string } | 
 }
 
 /**
+ * Reconciles any `suspending` or `resuming` schedules that do NOT have an active
+ * (`pending`, `processing`, `awaiting_confirmation`) provider action so interrupted
+ * runs or missed crons never leave a Render service stuck or unintentionally suspended.
+ */
+async function reconcileOrphanedProviderTransitions(params: {
+  admin: SupabaseClient;
+  schedules: ServiceSleepScheduleRecord[];
+  runId: string;
+  nowMs: number;
+}): Promise<number> {
+  const { admin, schedules, runId, nowMs } = params;
+  const nowIso = new Date(nowMs).toISOString();
+
+  const transitioning = schedules.filter(
+    (s) =>
+      isRenderApiSchedule(s) &&
+      (s.lifecycle_state === "suspending" || s.lifecycle_state === "resuming")
+  );
+  if (transitioning.length === 0) return 0;
+
+  const { data: openActionsData, error: openErr } = await admin
+    .from("service_sleep_provider_actions")
+    .select("schedule_id, status")
+    .in(
+      "schedule_id",
+      transitioning.map((s) => s.id)
+    )
+    .in("status", ["pending", "processing", "awaiting_confirmation"]);
+
+  if (openErr) return 0;
+
+  const schedulesWithOpenAction = new Set(
+    ((openActionsData ?? []) as Array<Pick<ServiceSleepProviderActionRecord, "schedule_id">>)
+      .map((a) => a.schedule_id)
+      .filter((id): id is string => Boolean(id))
+  );
+
+  let enqueued = 0;
+  for (const s of transitioning) {
+    if (schedulesWithOpenAction.has(s.id)) continue;
+
+    // Never enqueue a fresh automatic suspend if retrying after an explicit failure
+    if (s.lifecycle_state === "suspending" && s.last_provider_error) continue;
+    if (s.lifecycle_state === "resuming") {
+      const integration = await resolveRenderIntegrationForSchedule(
+        admin,
+        s.deployment_integration_id
+      );
+      if (!integration) continue;
+
+      const queued = await enqueueSleepProviderAction({
+        admin,
+        scheduleId: s.id,
+        occurrenceId: s.current_occurrence_id,
+        deploymentIntegrationId: integration.id,
+        projectId: s.project_id,
+        providerServiceId: integration.provider_project_id,
+        actionType: "resume",
+        triggerSource: "reconciliation",
+        idempotencyKey: `render:reconcile_resume:${s.id}:${s.current_occurrence_id ?? Math.floor(nowMs / 60_000)}`,
+        nowMs,
+      });
+      if (queued) {
+        enqueued += 1;
+        await admin.from("service_sleep_lifecycle_events").insert({
+          schedule_id: s.id,
+          occurrence_id: s.current_occurrence_id,
+          project_id: s.project_id,
+          event_type: "provider_state_reconciled",
+          summary: `Reconciled interrupted resuming state for "${s.name}" by queueing Render resume verification.`,
+          details: { actor_type: "scheduler", run_id: runId },
+        });
+      }
+    } else if (s.lifecycle_state === "suspending") {
+      // Stale suspending without an active queue action -> recover safely via resume/reset
+      const integration = await resolveRenderIntegrationForSchedule(
+        admin,
+        s.deployment_integration_id
+      );
+      if (integration) {
+        await enqueueSleepProviderAction({
+          admin,
+          scheduleId: s.id,
+          occurrenceId: s.current_occurrence_id,
+          deploymentIntegrationId: integration.id,
+          projectId: s.project_id,
+          providerServiceId: integration.provider_project_id,
+          actionType: "resume",
+          triggerSource: "reconciliation",
+          idempotencyKey: `render:reconcile_abort_suspend:${s.id}:${Math.floor(nowMs / 60_000)}`,
+          nowMs,
+        });
+        await admin
+          .from("service_sleep_schedules")
+          .update({
+            lifecycle_state: "resuming",
+            last_provider_sync_at: nowIso,
+          })
+          .eq("id", s.id);
+        enqueued += 1;
+      }
+    }
+  }
+
+  return enqueued;
+}
+
+/**
  * Durable cron-driven execution of Scheduled Service Sleep Management.
- * Reconciles sleep transitions, enforces concurrency limits, advances due
- * sleeping monitors' `next_check_at` to `next_resume_at` so cron batches are
- * never starved, and wakes monitors immediately upon resume.
+ * Supports both Passive mode (check suppression only) and Render API mode
+ * (explicit suspend/resume queue with state verification and safety recovery).
  */
 export async function processServiceSleepLifecycle(params: {
   admin: SupabaseClient;
   runId: string;
   nowMs?: number;
+  renderClient?: RenderApiClient;
+  renderApiKey?: string;
+  budgetDeadlineMs?: number;
 }): Promise<ProcessSleepLifecycleResult> {
   const { admin, runId } = params;
   const nowMs = params.nowMs ?? Date.now();
@@ -331,10 +562,14 @@ export async function processServiceSleepLifecycle(params: {
 
   const emptyResult: ProcessSleepLifecycleResult = {
     sleepingMonitorIds: new Set(),
+    suspendingMonitorIds: new Set(),
+    resumingMonitorIds: new Set(),
     warmingMonitorIds: new Set(),
+    pausedCheckMonitorIds: new Set(),
     transitionsApplied: 0,
     conflictsSkipped: 0,
     suppressedMonitorsCount: 0,
+    providerActionsProcessed: 0,
   };
 
   try {
@@ -354,8 +589,12 @@ export async function processServiceSleepLifecycle(params: {
         .select("schedule_id, monitor_id"),
       admin
         .from("service_sleep_occurrences")
-        .select("id, schedule_id, idempotency_key, status, actual_started_at, checks_suppressed_count")
-        .or(`scheduled_start_at.gte.${lookbackIso},status.in.(sleeping,warming_up)`),
+        .select(
+          "id, schedule_id, idempotency_key, status, actual_started_at, checks_suppressed_count"
+        )
+        .or(
+          `scheduled_start_at.gte.${lookbackIso},status.in.(suspending,sleeping,resuming,warming_up)`
+        ),
     ]);
 
     if (
@@ -382,16 +621,13 @@ export async function processServiceSleepLifecycle(params: {
       throw new Error(errMsg);
     }
 
-    const coordinatorSettings = settingsRes.data as SleepCoordinatorSettingsRecord | null;
+    const coordinatorSettings =
+      settingsRes.data as SleepCoordinatorSettingsRecord | null;
     const maxConcurrentSleeping =
       coordinatorSettings?.max_concurrent_sleeping ??
       SLEEP_DEFAULTS.MAX_CONCURRENT_SLEEPING;
 
     const schedules = (schedulesRes.data ?? []) as ServiceSleepScheduleRecord[];
-    if (schedules.length === 0) {
-      return emptyResult;
-    }
-
     const scheduleById = new Map(schedules.map((s) => [s.id, s]));
 
     const links = (linksRes.data ?? []) as ServiceSleepScheduleMonitorRecord[];
@@ -410,7 +646,12 @@ export async function processServiceSleepLifecycle(params: {
     const occurrences = (occurrencesRes.data ?? []) as Array<
       Pick<
         ServiceSleepOccurrenceRecord,
-        "id" | "schedule_id" | "idempotency_key" | "status" | "actual_started_at" | "checks_suppressed_count"
+        | "id"
+        | "schedule_id"
+        | "idempotency_key"
+        | "status"
+        | "actual_started_at"
+        | "checks_suppressed_count"
       >
     >;
 
@@ -432,7 +673,9 @@ export async function processServiceSleepLifecycle(params: {
       if (occ.status === "sleeping") {
         activeOccurrenceBySchedule.set(occ.schedule_id, {
           id: occ.id,
-          actualStartMs: occ.actual_started_at ? Date.parse(occ.actual_started_at) : nowMs,
+          actualStartMs: occ.actual_started_at
+            ? Date.parse(occ.actual_started_at)
+            : nowMs,
           checksSuppressedCount: occ.checks_suppressed_count ?? 0,
         });
       }
@@ -499,7 +742,9 @@ export async function processServiceSleepLifecycle(params: {
               nextState === "warming_up" ? (action.occurrenceId ?? null) : null,
             next_resume_at: null,
             warmup_until:
-              nextState === "warming_up" ? (action.warmupUntilIso ?? nowIso) : null,
+              nextState === "warming_up"
+                ? (action.warmupUntilIso ?? nowIso)
+                : null,
             next_sleep_at: action.nextSleepAtIso ?? null,
             last_resumed_at: nowIso,
           })
@@ -521,13 +766,64 @@ export async function processServiceSleepLifecycle(params: {
         });
         activeOccurrenceBySchedule.delete(action.scheduleId);
         transitionsApplied += 1;
+      } else if (
+        action.type === "start_provider_resume" ||
+        action.type === "abort_suspending"
+      ) {
+        const integration = await resolveRenderIntegrationForSchedule(
+          admin,
+          scheduleMeta.deployment_integration_id
+        );
+
+        if (action.occurrenceId) {
+          await admin
+            .from("service_sleep_occurrences")
+            .update({ status: "resuming" })
+            .eq("id", action.occurrenceId);
+        }
+
+        await admin
+          .from("service_sleep_schedules")
+          .update({
+            lifecycle_state: "resuming",
+            next_sleep_at: action.nextSleepAtIso ?? scheduleMeta.next_sleep_at,
+          })
+          .eq("id", action.scheduleId);
+
+        if (integration) {
+          const trigger = action.triggerSource ?? "cron_end";
+          await enqueueSleepProviderAction({
+            admin,
+            scheduleId: action.scheduleId,
+            occurrenceId: action.occurrenceId ?? null,
+            deploymentIntegrationId: integration.id,
+            projectId: scheduleMeta.project_id,
+            providerServiceId: integration.provider_project_id,
+            actionType: "resume",
+            triggerSource: trigger,
+            idempotencyKey: `render:resume:${action.occurrenceId ?? action.scheduleId}:${trigger}:${Math.floor(nowMs / 60_000)}`,
+            nowMs,
+          });
+        }
+
+        await admin.from("service_sleep_lifecycle_events").insert({
+          schedule_id: action.scheduleId,
+          occurrence_id: action.occurrenceId ?? null,
+          project_id: scheduleMeta.project_id,
+          event_type: "provider_resume_requested",
+          summary: `Queued Render resume for "${action.scheduleName}" (${action.type === "abort_suspending" ? "window ended while suspending" : "sleep window ended"}); waiting for provider confirmation.`,
+          details: { actor_type: "scheduler", run_id: runId },
+        });
+        activeOccurrenceBySchedule.delete(action.scheduleId);
+        transitionsApplied += 1;
       } else if (action.type === "enter_sleep" && action.window) {
         const { data: occRow, error: occError } = await admin
           .from("service_sleep_occurrences")
           .upsert(
             {
               schedule_id: action.scheduleId,
-              deployment_integration_id: scheduleMeta.deployment_integration_id ?? null,
+              deployment_integration_id:
+                scheduleMeta.deployment_integration_id ?? null,
               project_id: scheduleMeta.project_id,
               monitor_ids: scheduleMonitors,
               idempotency_key: action.window.idempotencyKey,
@@ -583,13 +879,91 @@ export async function processServiceSleepLifecycle(params: {
           checksSuppressedCount: 0,
         });
         transitionsApplied += 1;
+      } else if (action.type === "start_provider_suspend" && action.window) {
+        const integration = await resolveRenderIntegrationForSchedule(
+          admin,
+          scheduleMeta.deployment_integration_id
+        );
+        if (!integration || !integration.is_active) {
+          continue;
+        }
+
+        const { data: occRow, error: occError } = await admin
+          .from("service_sleep_occurrences")
+          .upsert(
+            {
+              schedule_id: action.scheduleId,
+              deployment_integration_id: integration.id,
+              project_id: scheduleMeta.project_id,
+              sleep_mode: "render_api",
+              monitor_ids: scheduleMonitors,
+              idempotency_key: action.window.idempotencyKey,
+              scheduled_start_at: action.window.startsAtIso,
+              scheduled_end_at: action.window.endsAtIso,
+              status: "suspending",
+            },
+            { onConflict: "idempotency_key" }
+          )
+          .select("id")
+          .single();
+
+        if (occError) {
+          logStructured("warn", "sleep_occurrence_upsert_failed", {
+            runId,
+            scheduleId: action.scheduleId,
+            error: occError.message,
+          });
+          continue;
+        }
+
+        const occId = (occRow as { id: string }).id;
+        await admin
+          .from("service_sleep_schedules")
+          .update({
+            lifecycle_state: "suspending",
+            current_occurrence_id: occId,
+            next_resume_at: action.window.endsAtIso,
+            next_sleep_at: action.nextSleepAtIso ?? null,
+            warmup_until: null,
+            last_provider_error: null,
+          })
+          .eq("id", action.scheduleId);
+
+        await enqueueSleepProviderAction({
+          admin,
+          scheduleId: action.scheduleId,
+          occurrenceId: occId,
+          deploymentIntegrationId: integration.id,
+          projectId: scheduleMeta.project_id,
+          providerServiceId: integration.provider_project_id,
+          actionType: "suspend",
+          triggerSource: "cron_start",
+          idempotencyKey: `render:suspend:${occId}:${action.window.idempotencyKey}`,
+          nowMs,
+        });
+
+        await admin.from("service_sleep_lifecycle_events").insert({
+          schedule_id: action.scheduleId,
+          occurrence_id: occId,
+          project_id: scheduleMeta.project_id,
+          event_type: "provider_suspend_requested",
+          summary: `Queued Render suspend for "${action.scheduleName}"; monitoring checks paused while awaiting Render confirmation.`,
+          details: {
+            actor_type: "scheduler",
+            run_id: runId,
+            scheduled_start_at: action.window.startsAtIso,
+            scheduled_end_at: action.window.endsAtIso,
+          },
+        });
+        transitionsApplied += 1;
       } else if (action.type === "skip_conflict" && action.window) {
         const { data: occRow, error: skipError } = await admin
           .from("service_sleep_occurrences")
           .upsert(
             {
               schedule_id: action.scheduleId,
-              deployment_integration_id: scheduleMeta.deployment_integration_id ?? null,
+              deployment_integration_id:
+                scheduleMeta.deployment_integration_id ?? null,
               project_id: scheduleMeta.project_id,
               monitor_ids: scheduleMonitors,
               idempotency_key: action.window.idempotencyKey,
@@ -637,7 +1011,25 @@ export async function processServiceSleepLifecycle(params: {
       }
     }
 
-    // Wake monitors exiting sleep so the very same cron cycle immediately picks them up
+    // Reconcile any interrupted provider transitions and process due provider actions
+    // (including freshly enqueued suspends/resumes, even if `schedules` became empty after deletion!)
+    await reconcileOrphanedProviderTransitions({
+      admin,
+      schedules,
+      runId,
+      nowMs,
+    });
+
+    const providerResult = await processDueProviderActions({
+      admin,
+      runId,
+      nowMs,
+      budgetDeadlineMs: params.budgetDeadlineMs,
+      renderClient: params.renderClient,
+      apiKey: params.renderApiKey,
+    });
+
+    // Wake monitors exiting passive sleep immediately
     if (plan.monitorsToWakeIds.size > 0) {
       await admin
         .from("monitors")
@@ -646,9 +1038,15 @@ export async function processServiceSleepLifecycle(params: {
         .gt("next_check_at", nowIso);
     }
 
-    // Advance next_check_at on sleeping monitors to `next_resume_at` so they
-    // never waste cron batch slots, and record deterministic suppressed checks count.
+    // Advance next_check_at on sleeping monitors to `next_resume_at` and defer
+    // monitors in `suspending` / `resuming` by 60s so cron doesn't probe them mid-transition.
     let suppressedMonitorsCount = 0;
+    const pausedCheckMonitorIds = new Set<string>([
+      ...plan.sleepingMonitorIds,
+      ...plan.suspendingMonitorIds,
+      ...plan.resumingMonitorIds,
+    ]);
+
     if (plan.sleepingMonitorIds.size > 0) {
       const { data: sleepingMonitorRows } = await admin
         .from("monitors")
@@ -658,10 +1056,24 @@ export async function processServiceSleepLifecycle(params: {
 
       const monitorMetaMap = new Map<
         string,
-        Pick<MonitorRecord, "id" | "interval_seconds" | "is_active" | "next_check_at" | "current_status">
+        Pick<
+          MonitorRecord,
+          | "id"
+          | "interval_seconds"
+          | "is_active"
+          | "next_check_at"
+          | "current_status"
+        >
       >();
       for (const row of (sleepingMonitorRows ?? []) as Array<
-        Pick<MonitorRecord, "id" | "interval_seconds" | "is_active" | "next_check_at" | "current_status">
+        Pick<
+          MonitorRecord,
+          | "id"
+          | "interval_seconds"
+          | "is_active"
+          | "next_check_at"
+          | "current_status"
+        >
       >) {
         monitorMetaMap.set(row.id, row);
       }
@@ -712,12 +1124,28 @@ export async function processServiceSleepLifecycle(params: {
       }
     }
 
+    const transitioningMonitorIds = Array.from(
+      new Set([...plan.suspendingMonitorIds, ...plan.resumingMonitorIds])
+    );
+    if (transitioningMonitorIds.length > 0) {
+      const deferIso = new Date(nowMs + 60_000).toISOString();
+      await admin
+        .from("monitors")
+        .update({ next_check_at: deferIso })
+        .in("id", transitioningMonitorIds)
+        .lt("next_check_at", deferIso);
+    }
+
     return {
       sleepingMonitorIds: plan.sleepingMonitorIds,
+      suspendingMonitorIds: plan.suspendingMonitorIds,
+      resumingMonitorIds: plan.resumingMonitorIds,
       warmingMonitorIds: plan.warmingMonitorIds,
+      pausedCheckMonitorIds,
       transitionsApplied,
       conflictsSkipped,
       suppressedMonitorsCount,
+      providerActionsProcessed: providerResult.claimedCount,
     };
   } catch (err) {
     logStructured("warn", "sleep_lifecycle_processing_error", {

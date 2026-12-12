@@ -101,6 +101,15 @@ export default async function SetupPage() {
       detail: null,
       purpose: "Live outage, recovery, and test email delivery via Resend",
     },
+    {
+      name: "RENDER_API_KEY",
+      scope: "Server-only",
+      required: false,
+      configured: readiness.renderApiConfigured,
+      detail: null,
+      purpose:
+        "Optional server-only token for opt-in Render service suspend/resume scheduling",
+    },
   ];
 
   const liveChecks = [
@@ -116,7 +125,7 @@ export default async function SetupPage() {
               ? "Not configured"
               : "Connection failed",
       detail: isSchemaMissing
-        ? "Supabase is reachable, but the public.projects table was not found in the schema cache. Apply all six SQL migrations in Step 03 inside your Supabase SQL Editor, then refresh this page."
+        ? "Supabase is reachable, but the public.projects table was not found in the schema cache. Apply all seven SQL migrations in Step 03 inside your Supabase SQL Editor, then refresh this page."
         : (health.database.error ??
           "Live query against public.projects succeeded."),
     },
@@ -173,6 +182,7 @@ export default async function SetupPage() {
     "202611290004_deployments_maintenance_organization.sql",
     "202612060005_service_sleep_management.sql",
     "202612060006_generalize_sleep_scheduling.sql",
+    "202612120007_render_api_sleep_management.sql",
   ];
 
   return (
@@ -308,8 +318,8 @@ export default async function SetupPage() {
                   Supabase credentials are configured, but the PulseWatch tables
                   have not been created yet ({" "}
                   <code className="font-mono text-xs">public.projects</code> not
-                  found in schema cache). Run the six SQL migrations in Step 03
-                  inside your Supabase SQL Editor, then refresh to unlock the
+                  found in schema cache). Run the seven SQL migrations in Step
+                  03 inside your Supabase SQL Editor, then refresh to unlock the
                   dashboard.
                 </span>
               </div>
@@ -494,7 +504,7 @@ export default async function SetupPage() {
               </div>
 
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Apply all six PostgreSQL migrations in order inside your
+                Apply all seven PostgreSQL migrations in order inside your
                 Supabase SQL Editor or CLI:
               </p>
 

@@ -7,7 +7,7 @@ const SENSITIVE_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     replacement: "$1 [REDACTED]",
   },
   {
-    regex: /\b(re|sk|pk|sb|ghp|eyJ)[A-Za-z0-9_\-.]{12,}/g,
+    regex: /\b(re|sk|pk|sb|ghp|rnd|eyJ)[A-Za-z0-9_\-.]{12,}/g,
     replacement: "[REDACTED_TOKEN]",
   },
   // URLs with embedded credentials or query strings

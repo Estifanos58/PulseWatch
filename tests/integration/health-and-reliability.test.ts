@@ -34,6 +34,7 @@ function makeReadiness(overrides: Partial<EnvReadiness> = {}): EnvReadiness {
     supabaseKeySource: "SUPABASE_SECRET_KEY",
     ownerEmailConfigured: true,
     cronSecretConfigured: true,
+    renderApiConfigured: false,
     resendConfigured: true,
     alertRecipientConfigured: true,
     appBaseUrlConfigured: true,
